@@ -36,7 +36,7 @@ T = TypeVar("T", bound="DataProduct")
 @dataclass
 class DataProduct:
     kind: Literal["cloud", "image", "calibration", "lightcurve"]
-    type: Literal["dark", "flat", "bias", "science"] | None
+    type: Literal["dark", "flat", "bias", "science", "sys"] | None
     seq: list[int]
     start: float
     end: float

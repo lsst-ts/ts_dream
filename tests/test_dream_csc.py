@@ -33,6 +33,7 @@ import lsst.ts.dream.csc as dream_csc
 from lsst.ts import salobj
 from lsst.ts.dream.csc import MockWeather
 from lsst.ts.dream.csc.mock.dream_mock_http import MockDreamHTTPServer
+from lsst.ts.dream.csc.model import DataProduct
 from lsst.ts.xml.enums.DREAM import (
     Camera,
     CameraServerMode,
@@ -570,43 +571,41 @@ class CscTestCase(salobj.BaseCscTestCase, unittest.IsolatedAsyncioTestCase):
                 file_contents = fileobj.getvalue().decode("utf-8")
 
                 file_index = [
-                    "DREAM_dream_2025-02-14T21:03:32.206_N_cloud_flat_000041_000073.txt",
-                    "DREAM_dream_2025-02-14T21:03:32.207_W_cloud_science_000019_000056.txt",
-                    "DREAM_dream_2025-02-14T21:03:32.207_S_calibration_000057_000047.txt",
-                    "DREAM_dream_2025-02-14T21:03:32.207_B_image_bias_000017_000080.txt",
+                    "DREAM_dream_2025-02-14T21:03:32.206_N_cloud_flat_000041_000073_r0.txt",
+                    "DREAM_dream_2025-02-14T21:03:32.207_W_cloud_science_000019_000056_r0.txt",
+                    "DREAM_dream_2025-02-14T21:03:32.207_S_calibration_000057_000047_r0.txt",
+                    "DREAM_dream_2025-02-14T21:03:32.207_B_image_bias_000017_000080_r0.txt",
                 ]
                 for j, key_ending in enumerate(file_index):
                     if key.endswith(key_ending):
                         self.assertEqual(file_contents, f"This is data product {j + 1}")
                         break
+                else:
+                    self.fail(f"Unexpected key {key}")
 
     async def test_data_upload_failure(self):
         """Test that the CSC enters FAULT state if the data upload fails."""
         logging.info("test_data_upload_failure")
 
-        async with self.make_csc(
-            initial_state=salobj.State.ENABLED,
-            config_dir=TEST_CONFIG_DIR,
-            simulation_mode=1,
+        with unittest.mock.patch.object(
+            salobj.AsyncS3Bucket,
+            "upload",
+            side_effect=Exception("Simulated upload failure"),
         ):
-            await self.remote.cmd_setLogLevel.set_start(level=40)
-            self.remote.evt_logMessage.flush()
-
-            with (
-                unittest.mock.patch.object(
-                    self.csc.s3bucket,
-                    "upload",
-                    side_effect=Exception("Simulated upload failure"),
-                ),
-                unittest.mock.patch("builtins.open", unittest.mock.mock_open()) as mock_file,
+            async with self.make_csc(
+                initial_state=salobj.State.ENABLED,
+                config_dir=TEST_CONFIG_DIR,
+                simulation_mode=1,
             ):
-                mock_file.side_effect = IOError("Disk full")
-                for _ in range(4):
-                    log_message = await self.remote.evt_logMessage.next(flush=False, timeout=STD_TIMEOUT)
-                    self.assertTrue("Simulated upload failure" in log_message.message)
+                await self.remote.cmd_setLogLevel.set_start(level=40)
+                self.remote.evt_logMessage.flush()
 
-                    log_message = await self.remote.evt_logMessage.next(flush=False, timeout=STD_TIMEOUT)
-                    self.assertTrue("Upload data product failed" in log_message.message)
+                with unittest.mock.patch("builtins.open", unittest.mock.mock_open()) as mock_file:
+                    mock_file.side_effect = IOError("Disk full")
+                    expected = {"Simulated upload failure", "Upload data product failed"}
+                    while expected:
+                        log_message = await self.remote.evt_logMessage.next(flush=False, timeout=STD_TIMEOUT)
+                        expected = {text for text in expected if text not in log_message.message}
 
     async def test_data_download_failure(self):
         """Test that the CSC enters FAULT state if the data upload fails."""
@@ -632,6 +631,22 @@ class CscTestCase(salobj.BaseCscTestCase, unittest.IsolatedAsyncioTestCase):
                 "Upload data product failed" in log_message.message,
                 f"Unexpected log message: {log_message.message}",
             )
+
+    async def test_existing_product_not_uploaded_again(self):
+        logging.info("test_existing_product_not_uploaded_again")
+        async with self.make_csc(
+            initial_state=salobj.State.ENABLED,
+            config_dir=TEST_CONFIG_DIR,
+            simulation_mode=1,
+        ):
+            for _ in range(4):
+                await self.remote.evt_largeFileObjectAvailable.next(flush=False, timeout=STD_TIMEOUT)
+
+            response = await self.srv.get_new_data_products(None)
+            data_product = DataProduct.from_dict(response["new_products"][0])
+            with unittest.mock.patch.object(self.csc.s3bucket, "upload") as upload:
+                await self.csc.upload_data_product(data_product)
+            upload.assert_not_called()
 
     async def test_use_precipitation(self):
         """Test for closure if use_precipitation=true in the config."""

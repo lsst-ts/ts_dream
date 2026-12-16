@@ -698,7 +698,7 @@ class StatusTopicsBuilder:
                 all_topics += builder_function(dream_status)
             except KeyError:
                 self.log.exception(
-                    "While reading {telemetry_name}: Events status from DREAM had unexpected format!"
+                    f"While reading {telemetry_name}: Events status from DREAM had unexpected format!"
                 )
 
         return all_topics

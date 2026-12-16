@@ -439,6 +439,9 @@ class DreamCsc(salobj.ConfigurableCsc):
 
     async def close_tasks(self) -> None:
         await self.stop_health_monitor_and_disconnect()
+        if self.s3bucket is not None:
+            self.s3bucket.stop_mock()
+            self.s3bucket = None
         await super().close_tasks()
 
     async def handle_summary_state(self) -> None:
@@ -733,6 +736,7 @@ class DreamCsc(salobj.ConfigurableCsc):
 
         if await self.s3bucket.exists(key):
             self.log.info(f"Skipping {key} because it already exists on S3. sha256={data_product.sha256}")
+            return
 
         # Download the object with HTTP
         server = data_product.server

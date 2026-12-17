@@ -21,3 +21,5 @@ weather_limits:
   use_wind: true
   use_humidity: true
   use_precipitation: false
+simulated_data_products: "off"
+simulated_data_seed: 0

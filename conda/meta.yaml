@@ -39,3 +39,4 @@ requirements:
     - setuptools_scm
     - ts-salobj
     - ts-tcpip
+    - h5py

@@ -27,6 +27,7 @@ import io
 import logging
 import pathlib
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -39,7 +40,7 @@ from lsst.ts import salobj, utils
 from lsst.ts.xml.enums.DREAM import Weather
 
 from . import CONFIG_SCHEMA, __version__
-from .mock import MockDream
+from .mock import MockDream, ProductSource, make_product_source
 from .model import DataProduct, DreamModel
 from .status_topics_builder import StatusTopicsBuilder
 
@@ -127,6 +128,12 @@ class DreamCsc(salobj.ConfigurableCsc):
 
         self.mock: MockDream | None = None
         self.mock_port: int | None = mock_port
+        # Data products for the mock to publish; set by `configure`.
+        self.product_source: ProductSource | None = None
+        # Clock for the mock's data products; `None` for the system clock.
+        self.mock_clock: Callable[[], datetime] | None = None
+        # Transport for downloading data products; `None` to use the network.
+        self.http_transport: httpx.AsyncBaseTransport | None = None
 
         # Remote CSC for the weather data.
         self.weather_and_status_loop_task = utils.make_done_future()
@@ -191,9 +198,18 @@ class DreamCsc(salobj.ConfigurableCsc):
 
         if self.simulation_mode == 1:
             if self.mock_port is None:
-                self.mock = MockDream(host="127.0.0.1", port=0, log=self.log, send_products=False)
+                self.mock = MockDream(
+                    host="127.0.0.1",
+                    port=0,
+                    log=self.log,
+                    send_products=False,
+                    product_source=self.product_source,
+                    clock=self.mock_clock,
+                )
                 await self.mock.start_task
                 port = self.mock.port
+                # Download data products from the mock, not over the network.
+                self.http_transport = httpx.MockTransport(self.mock.serve_file)
                 self.log.info(f"Mock started on port {port}")
             else:
                 port = self.mock_port
@@ -345,6 +361,7 @@ class DreamCsc(salobj.ConfigurableCsc):
         if self.mock:
             await self.mock.close()
             self.mock = None
+            self.http_transport = None
 
         self.log.info("Disconnected.")
 
@@ -357,6 +374,7 @@ class DreamCsc(salobj.ConfigurableCsc):
             log=self.log,
             battery_low_threshold=config.battery_low_threshold,
         )
+        self.product_source = make_product_source(config) if self.simulation_mode == 1 else None
 
     async def health_monitor(self) -> None:
         """This loop monitors the health of the DREAM controller and the status
@@ -746,13 +764,8 @@ class DreamCsc(salobj.ConfigurableCsc):
         dream_url = f"http://{data_product_host}/{data_product.filename}"
 
         timeout = httpx.Timeout(300.0)
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            # First get the headers to check for redirect.
-            head = await client.get(dream_url, follow_redirects=True)
-            head.raise_for_status()
-            dream_url = str(head.url)
-
-            async with client.stream("GET", dream_url) as response:
+        async with httpx.AsyncClient(timeout=timeout, transport=self.http_transport) as client:
+            async with client.stream("GET", dream_url, follow_redirects=True) as response:
                 response.raise_for_status()
 
                 try:

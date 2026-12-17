@@ -131,6 +131,54 @@ CONFIG_SCHEMA = yaml.safe_load("""
           - use_humidity
           - use_precipitation
         additionalProperties: false
+      simulated_data_products:
+        description: >-
+          Data products that the mock DREAM publishes in simulation mode.
+          "off" publishes none. "auto" publishes raw frames, calibrations
+          and cloud maps on DREAM's real schedule, with simulated contents.
+          "files" publishes the cloud map files listed in cloudmaps, each
+          at its time. Ignored when not in simulation mode.
+        # YAML reads an unquoted off as false.
+        enum: ["off", false, auto, files]
+        default: "off"
+      simulated_data_seed:
+        description: >-
+          Seed for the simulated sky in "auto" mode. For now, the extinction
+          in every cloud map tile is this many magnitudes.
+        type: integer
+        default: 0
+      cloudmaps_dir:
+        description: Directory that holds the cloud map files for "files" mode.
+        type: string
+        default: ""
+      cloudmaps:
+        description: >-
+          Cloud map files to publish in "files" mode, as pairs of time and
+          filename relative to cloudmaps_dir. A time without a time zone is
+          UTC. Several files may have the same time. Times already past when
+          the CSC starts are skipped.
+        type: array
+        items:
+          type: array
+          items:
+            - description: Time to publish the file, ISO 8601.
+            - description: Filename, relative to cloudmaps_dir.
+              type: string
+          minItems: 2
+          maxItems: 2
+        default: []
+    if:
+      required: [simulated_data_products]
+      properties:
+        simulated_data_products:
+          const: files
+    then:
+      required: [cloudmaps_dir, cloudmaps]
+      properties:
+        cloudmaps_dir:
+          minLength: 1
+        cloudmaps:
+          minItems: 1
     required:
       - host
       - port

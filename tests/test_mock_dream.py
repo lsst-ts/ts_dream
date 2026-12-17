@@ -22,13 +22,17 @@
 # type: ignore
 
 import asyncio
+import hashlib
 import json
 import logging
 import random
 import unittest
+from datetime import datetime, timedelta, timezone
+
+import httpx
 
 from lsst.ts import tcpip
-from lsst.ts.dream.csc.mock import MockDream
+from lsst.ts.dream.csc.mock import AutoProducts, MockDream
 
 logging.basicConfig(format="%(asctime)s:%(levelname)s:%(name)s:%(message)s", level=logging.DEBUG)
 
@@ -159,3 +163,40 @@ class MockDreamTestCase(unittest.IsolatedAsyncioTestCase):
             new_products[0]["sha256"],
             "23ff1547b9c233d672a844a319429224973d3d80f875db7e06c6264fb066d9a2",
         )
+
+
+class MockDreamProductSourceTestCase(unittest.IsolatedAsyncioTestCase):
+    """The mock announces and serves the products of a product source."""
+
+    async def asyncSetUp(self):
+        self.now = datetime(2026, 12, 15, 0, 32, tzinfo=timezone.utc)
+        self.srv = MockDream(
+            host="127.0.0.1",
+            port=0,
+            send_products=False,
+            product_source=AutoProducts(seed=1),
+            clock=lambda: self.now,
+        )
+        await self.srv.start_task
+
+    async def asyncTearDown(self):
+        await self.srv.exit()
+
+    async def test_only_new_products(self):
+        self.assertEqual((await self.srv.get_new_data_products(None))["new_products"], [])
+        self.now += timedelta(seconds=30)
+        products = (await self.srv.get_new_data_products(None))["new_products"]
+        self.assertTrue(products)
+        self.assertEqual((await self.srv.get_new_data_products(None))["new_products"], [])
+
+    async def test_serve_file(self):
+        await self.srv.get_new_data_products(None)
+        self.now += timedelta(seconds=30)
+        product = (await self.srv.get_new_data_products(None))["new_products"][0]
+        async with httpx.AsyncClient(transport=httpx.MockTransport(self.srv.serve_file)) as client:
+            response = await client.get(f"http://dream-n.cp.lsst.org/{product['filename']}")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(hashlib.sha256(response.content).hexdigest(), product["sha256"])
+
+            response = await client.get("http://dream-n.cp.lsst.org//tmpdata/raw/nothing.fits")
+            self.assertEqual(response.status_code, 404)

@@ -22,16 +22,25 @@
 # type: ignore
 
 import asyncio
+import collections
+import io
 import logging
 import math
 import pathlib
+import tempfile
+import time
 import unittest
+from datetime import datetime, timedelta, timezone
 
+import h5py
+import jsonschema
+import yaml
 from astropy.time import Time
 
 import lsst.ts.dream.csc as dream_csc
 from lsst.ts import salobj
 from lsst.ts.dream.csc import MockWeather
+from lsst.ts.dream.csc.mock import MockDream
 from lsst.ts.dream.csc.mock.dream_mock_http import MockDreamHTTPServer
 from lsst.ts.dream.csc.model import DataProduct
 from lsst.ts.xml.enums.DREAM import (
@@ -50,6 +59,24 @@ STD_TIMEOUT = 20  # standard command timeout (sec)
 TEST_CONFIG_DIR = pathlib.Path(__file__).parent / "config"
 
 logging.basicConfig(format="%(asctime)s:%(levelname)s:%(name)s:%(message)s", level=logging.DEBUG)
+
+
+def running_clock(start: datetime):
+    """Make a clock that reads ``start`` the first time it is read, and
+    then runs at the real rate.
+
+    The mock first reads its clock when the CSC first polls it, so the
+    clock does not depend on how long the CSC takes to start.
+    """
+    t0 = None
+
+    def clock():
+        nonlocal t0
+        if t0 is None:
+            t0 = time.monotonic()
+        return start + timedelta(seconds=time.monotonic() - t0)
+
+    return clock
 
 
 def timestamp(timestamp_isot: str) -> float:
@@ -91,14 +118,32 @@ class CscTestCase(salobj.BaseCscTestCase, unittest.IsolatedAsyncioTestCase):
         finally:
             await super().asyncTearDown()
 
-    def basic_make_csc(self, initial_state, config_dir, simulation_mode, override="", **kwargs):
+    def basic_make_csc(
+        self,
+        initial_state,
+        config_dir,
+        simulation_mode,
+        override="",
+        own_mock=False,
+        config_changes=None,
+        mock_clock=None,
+        **kwargs,
+    ):
+        """Make the CSC.
+
+        By default the CSC talks to the mock DREAM ``self.srv``. With
+        ``own_mock`` it starts its own mock instead, with ``mock_clock`` as
+        its clock. ``config_changes`` are set in the configuration after it
+        is read.
+        """
         csc = dream_csc.DreamCsc(
             initial_state=initial_state,
             config_dir=config_dir,
             simulation_mode=simulation_mode,
-            mock_port=self.mock_port,
+            mock_port=None if own_mock else self.mock_port,
             override=override,
         )
+        csc.mock_clock = mock_clock
         original_configure = csc.configure
 
         # To avoid errors from the HTTP port already being in use, we'll assign
@@ -107,6 +152,8 @@ class CscTestCase(salobj.BaseCscTestCase, unittest.IsolatedAsyncioTestCase):
         async def configure_with_mock_http(config):
             host_port = f"127.0.0.1:{self.http_server.port}"
             config.data_product_host = {key: host_port for key in config.data_product_host}
+            for name, value in (config_changes or {}).items():
+                setattr(config, name, value)
             await original_configure(config)
 
         csc.configure = configure_with_mock_http
@@ -674,3 +721,112 @@ class CscTestCase(salobj.BaseCscTestCase, unittest.IsolatedAsyncioTestCase):
             self.weather_csc.raining = True
             await asyncio.sleep(STD_TIMEOUT)  # Wait for event loop startup
             self.assertTrue(self.srv.weather is True)
+
+    def test_config_schema(self):
+        validator = salobj.StandardValidator(dream_csc.CONFIG_SCHEMA)
+        with open(TEST_CONFIG_DIR / "_init.yaml") as f:
+            base = yaml.safe_load(f)
+        validator.validate(base)
+        # Configurations from before the simulation settings are still valid.
+        validator.validate({key: value for key, value in base.items() if "simulated" not in key})
+
+        # Unquoted, YAML reads off as false.
+        validator.validate(dict(base, simulated_data_products=False))
+        validator.validate(dict(base, simulated_data_products="auto", simulated_data_seed=3))
+        validator.validate(
+            dict(
+                base,
+                simulated_data_products="files",
+                cloudmaps_dir="/data",
+                cloudmaps=[[datetime(2026, 12, 15, 20, 30), "a.hdf5"], ["2026-12-15T20:30:00", "a.fits.gz"]],
+            )
+        )
+        with self.assertRaises(jsonschema.ValidationError):
+            validator.validate(dict(base, simulated_data_products="files", cloudmaps_dir="/data"))
+        with self.assertRaises(jsonschema.ValidationError):
+            validator.validate(dict(base, simulated_data_products="sometimes"))
+
+    async def next_upload(self):
+        """Wait for the next uploaded file and get its key and contents."""
+        event = await self.remote.evt_largeFileObjectAvailable.next(flush=False, timeout=STD_TIMEOUT)
+        key = event.url[event.url.index("DREAM/") :]
+        fileobj = await self.csc.s3bucket.download(key=key)
+        return key, fileobj.getvalue()
+
+    async def test_simulated_products_off(self):
+        logging.info("test_simulated_products_off")
+        async with self.make_csc(
+            initial_state=salobj.State.ENABLED,
+            config_dir=TEST_CONFIG_DIR,
+            simulation_mode=1,
+            own_mock=True,
+            mock_clock=running_clock(datetime(2026, 12, 15, 0, 32, 15, tzinfo=timezone.utc)),
+        ):
+            with self.assertRaises(asyncio.TimeoutError):
+                await self.remote.evt_largeFileObjectAvailable.next(flush=False, timeout=15)
+
+    async def test_simulated_products_auto(self):
+        logging.info("test_simulated_products_auto")
+        with unittest.mock.patch.object(
+            MockDream, "serve_file", autospec=True, side_effect=MockDream.serve_file
+        ) as serve_file:
+            async with self.make_csc(
+                initial_state=salobj.State.ENABLED,
+                config_dir=TEST_CONFIG_DIR,
+                simulation_mode=1,
+                own_mock=True,
+                config_changes=dict(simulated_data_products="auto", simulated_data_seed=3),
+                mock_clock=running_clock(datetime(2026, 12, 15, 0, 32, 15, tzinfo=timezone.utc)),
+            ):
+                uploads = {}
+                while not any(key.endswith(".hdf5") for key in uploads):
+                    key, content = await self.next_upload()
+                    uploads[key] = content
+
+        self.assertTrue(
+            any(key.endswith(".gz") for key in uploads),
+            "The .fits.gz file goes with the .hdf5 file.",
+        )
+        for key, content in uploads.items():
+            self.assertTrue(key.startswith("DREAM/dream/2026/12/14/DREAM_dream_2026-12-15T00:3"), key)
+            if "_cloud_" in key:
+                self.assertIn("_B_cloud_sys_", key)
+            else:
+                self.assertRegex(key, r"_[NESWC]_image_science_\d+_\d+_r0\.fits$")
+        (hdf5,) = [content for key, content in uploads.items() if key.endswith(".hdf5")]
+        with h5py.File(io.BytesIO(hdf5), "r") as f:
+            self.assertEqual(f["clouds"][0], 3)
+
+        # Each file is downloaded from DREAM once.
+        served = collections.Counter(call.args[1].url.path for call in serve_file.call_args_list)
+        self.assertEqual(set(served.values()), {1})
+
+    async def test_simulated_products_files(self):
+        logging.info("test_simulated_products_files")
+        start = datetime(2026, 12, 15, 20, 30, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as cloudmaps_dir:
+            files = {"map1.hdf5": b"map 1 hdf5", "map1.fits.gz": b"map 1 fits", "map2.hdf5": b"map 2 hdf5"}
+            for name, content in files.items():
+                (pathlib.Path(cloudmaps_dir) / name).write_bytes(content)
+            cloudmaps = [
+                [start + timedelta(seconds=3), "map1.hdf5"],
+                [start + timedelta(seconds=3), "map1.fits.gz"],
+                [start + timedelta(seconds=8), "map2.hdf5"],
+            ]
+            async with self.make_csc(
+                initial_state=salobj.State.ENABLED,
+                config_dir=TEST_CONFIG_DIR,
+                simulation_mode=1,
+                own_mock=True,
+                config_changes=dict(
+                    simulated_data_products="files", cloudmaps_dir=cloudmaps_dir, cloudmaps=cloudmaps
+                ),
+                mock_clock=running_clock(start),
+            ):
+                uploads = dict([await self.next_upload() for _ in files])
+
+        self.assertEqual(sorted(uploads.values()), sorted(files.values()))
+        for key in uploads:
+            self.assertRegex(
+                key, r"^DREAM/dream/2026/12/15/DREAM_dream_2026-12-15T20:2\d:\d\d\.\d{3}_B_cloud_sys_"
+            )

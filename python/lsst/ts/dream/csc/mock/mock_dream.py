@@ -26,8 +26,14 @@ import json
 import logging
 import socket
 import typing
+from collections.abc import Callable
+from datetime import datetime, timezone
+
+import httpx
 
 from lsst.ts import tcpip
+
+from .product_sources import ProductSource
 
 _dream_status = """
 {
@@ -263,10 +269,19 @@ class MockDream(tcpip.OneClientServer):
     port: `int`
         IP port for this server. If 0 then use a random port.
     send_products: `bool`
-        If true, the mocked DREAM will publish data products
-        for download.
+        If true, and there is no ``product_source``, the mocked DREAM
+        announces the same four data products on every request.
     family: `socket.AddressFamily`, optional
         Address family for the socket connection, or socket.AF_UNSPEC.
+    log: `logging.Logger` | `None`
+        Logger.
+    product_source: `ProductSource` | `None`
+        Source of the data products to announce and serve. If given,
+        ``send_products`` is ignored.
+    clock: `collections.abc.Callable` | `None`
+        Function that returns the current UTC time as a
+        `datetime.datetime`, for ``product_source``. Defaults to the
+        system clock.
     """
 
     def __init__(
@@ -276,12 +291,16 @@ class MockDream(tcpip.OneClientServer):
         send_products: bool = True,
         family: socket.AddressFamily = socket.AF_UNSPEC,
         log: logging.Logger | None = None,
+        product_source: ProductSource | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.name = "MockDream"
         self.read_loop_task: asyncio.Future = asyncio.Future()
         self.log: logging.Logger = logging.getLogger(type(self).__name__) if log is None else log
         self.weather: bool | None = None
         self.send_products = send_products
+        self.product_source = product_source
+        self.clock: Callable[[], datetime] = clock or (lambda: datetime.now(timezone.utc))
 
         # Dict of command: function to look up which funtion to call when a
         # command arrives.
@@ -440,10 +459,36 @@ class MockDream(tcpip.OneClientServer):
             of zero or more dictionaries.
         """
         self.log.info("get_new_data_products called.")
-        return {
-            "msg_type": "list",
-            "new_products": (json.loads(_dream_new_data_products) if self.send_products else []),
-        }
+        if self.product_source is not None:
+            # Working out the schedule takes a while; keep the event loop free.
+            new_products = await asyncio.to_thread(self.product_source.poll, self.clock())
+        elif self.send_products:
+            new_products = json.loads(_dream_new_data_products)
+        else:
+            new_products = []
+        return {"msg_type": "list", "new_products": new_products}
+
+    def serve_file(self, request: httpx.Request) -> httpx.Response:
+        """Serve an announced file, as DREAM's HTTP servers do.
+
+        This is a handler for `httpx.MockTransport`.
+
+        Parameters
+        ----------
+        request : `httpx.Request`
+            The request. The server named in it is ignored; the path is the
+            ``filename`` of an announced product.
+
+        Returns
+        -------
+        response : `httpx.Response`
+            The file, or a 404 response if no such file was announced.
+        """
+        filename = "/" + request.url.path.lstrip("/")
+        content = None if self.product_source is None else self.product_source.content(filename)
+        if content is None:
+            return httpx.Response(404, text=f"{filename} not found")
+        return httpx.Response(200, content=content)
 
     async def set_weather(self, data: bool | None) -> dict:
         """Sets the weather status bit.

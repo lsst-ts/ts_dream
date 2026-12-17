@@ -21,3 +21,5 @@
 
 from .mock_dream import *
 from .mock_ess import *
+from .cloud_map import *
+from .product_sources import *

@@ -241,12 +241,6 @@ CONFIG_SCHEMA = yaml.safe_load("""
                 description: Seconds over which persistence applies. Defaults to 300.
                 type: number
                 exclusiveMinimum: 0
-              moon_radius:
-                description: >-
-                  Radius around the Moon, when it is up, with no visible
-                  tiles, in degrees. Defaults to 30.
-                type: number
-                minimum: 0
               camera_dropouts:
                 description: >-
                   Average number of times a night that a cloud map is

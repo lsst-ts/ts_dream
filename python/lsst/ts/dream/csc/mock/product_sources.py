@@ -408,9 +408,7 @@ class RandomProducts(ProductSource):
         true_middle = announcement.start + (announcement.end - announcement.start) / 2
         cloud_field = self.field_at(block, announcement.end)
         dropped_cameras = self.camera_dropout_plan(announcement.end).get(block, set())
-        clouds, visible = random_sky.sky_map(
-            cloud_field.extinction(), true_middle, self.parameters["moon_radius"], dropped_cameras
-        )
+        clouds, visible = random_sky.sky_map(cloud_field.extinction(), true_middle, dropped_cameras)
         if failures.all_nan:
             clouds = np.full_like(clouds, np.nan)
         middle = start + (end - start) / 2

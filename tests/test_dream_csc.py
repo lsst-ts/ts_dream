@@ -753,7 +753,6 @@ class CscTestCase(salobj.BaseCscTestCase, unittest.IsolatedAsyncioTestCase):
                         wind_direction=270,
                         persistence=0.95,
                         persistence_time=300,
-                        moon_radius=30,
                         camera_dropouts=2,
                         dropout_fraction=0.0,
                         late_fraction=0.1,

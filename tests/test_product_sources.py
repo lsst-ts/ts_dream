@@ -97,7 +97,7 @@ class RandomProductsTestCase(unittest.TestCase):
         visible = cloud_map["mask_visible"][()]
         clouds = cloud_map["clouds"][()]
         middle = datetime.fromtimestamp((cloud_map.attrs["jd"] - 2440587.5) * 86400, timezone.utc)
-        np.testing.assert_array_equal(visible, random_sky.visible_tiles(middle, moon_radius=30))
+        np.testing.assert_array_equal(visible, random_sky.visible_tiles(middle))
         self.assertTrue(np.isnan(clouds[~visible]).all())
         self.assertGreaterEqual(np.nanmin(clouds[visible]), 0)
         self.assertEqual(cloud_map.attrs["LSTMIN"], 68987760)
@@ -228,7 +228,7 @@ class RandomProductsTestCase(unittest.TestCase):
 
     def test_camera_dropout_in_map(self) -> None:
         # With so many dropouts, every map loses some camera.
-        parameters = random_sky.random_parameters({"camera_dropouts": 20000, "moon_radius": 0})
+        parameters = random_sky.random_parameters({"camera_dropouts": 20000})
         source = RandomProducts(seed=3, parameters=parameters)
         products = poll_between(source, "2026-12-15T00:32:00", "2026-12-15T00:33:00", step=60)
         (cloud_map, *_) = cloud_maps(source, products)
@@ -236,7 +236,7 @@ class RandomProductsTestCase(unittest.TestCase):
         self.assertGreater((visible & np.isnan(clouds)).sum(), 200)
         self.assertTrue((cloud_map["nobs"][()][visible & np.isnan(clouds)] == 0).all())
 
-        parameters = random_sky.random_parameters({"camera_dropouts": 0, "moon_radius": 0})
+        parameters = random_sky.random_parameters({"camera_dropouts": 0})
         source = RandomProducts(seed=3, parameters=parameters)
         products = poll_between(source, "2026-12-15T00:32:00", "2026-12-15T00:33:00", step=60)
         (cloud_map, *_) = cloud_maps(source, products)

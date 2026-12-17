@@ -35,7 +35,7 @@ The field lives in a frame fixed to the ground, with the zenith at longitude
 and latitude 0, east toward positive longitude and north toward positive
 latitude, so that rotating it moves clouds across the sky. Each map is the
 field seen at its time: tiles in equatorial coordinates, visible where a
-camera sees them (`CAMERA_OUTLINES`) and away from the Moon.
+camera sees them (`CAMERA_OUTLINES`).
 
 Each field's random state comes from the seed and a map index, so a given
 map comes out the same no matter when the CSC started.
@@ -66,7 +66,7 @@ import numpy as np
 
 from .cloud_map import NPIX
 from .cloud_map import NSIDE as MAP_NSIDE
-from .schedule import SITE_LATITUDE, SITE_LONGITUDE, TT_MINUS_UTC, UNIX_EPOCH_JD
+from .schedule import SITE_LATITUDE, SITE_LONGITUDE, UNIX_EPOCH_JD
 
 NSIDE = 64  # resolution of the simulated field
 # Outline of each camera's frame on the sky, as (altitude, azimuth) points in
@@ -307,7 +307,6 @@ DEFAULTS: dict[str, Any] = dict(
     wind_direction=270.0,  # deg; where the wind comes from, east of north
     persistence=0.95,
     persistence_time=300.0,  # seconds
-    moon_radius=30.0,  # deg
     camera_dropouts=2.0,  # cameras missing from a map, per night, on average
     dropout_fraction=0.0,
     late_fraction=0.0,
@@ -639,57 +638,27 @@ def seen_by(seen: dict[str, np.ndarray], cameras: Iterable[str]) -> np.ndarray:
     return points.sum(axis=1) >= POINTS_INSIDE
 
 
-def moon_mask(time: datetime, moon_radius: float) -> np.ndarray:
-    """Find which tiles are clear of the Moon.
-
-    The Moon's position is geocentric, from ERFA's low-precision formula.
-
-    Parameters
-    ----------
-    time : `datetime.datetime`
-        A UTC time.
-    moon_radius : `float`
-        Radius around the Moon, when it is up, with no visible tiles, in
-        degrees.
-
-    Returns
-    -------
-    clear : `numpy.ndarray`
-        Whether each tile of a NEST-ordered map is clear of the Moon.
-    """
-    centers = np.array(hp.pix2vec(MAP_NSIDE, np.arange(NPIX), nest=True)).T
-    days = time.timestamp() / 86400
-    moon = erfa.moon98(UNIX_EPOCH_JD, days + TT_MINUS_UTC / 86400)[0]
-    moon = moon / np.linalg.norm(moon)
-    if local_directions(moon, time)[2] <= 0:
-        return np.ones(NPIX, dtype=bool)
-    return np.degrees(np.arccos(np.clip(centers @ moon, -1, 1))) >= moon_radius
-
-
-def visible_tiles(time: datetime, moon_radius: float) -> np.ndarray:
+def visible_tiles(time: datetime) -> np.ndarray:
     """Find which tiles of a DREAM map are visible.
 
     A tile is visible if at least `POINTS_INSIDE` of its center and corners
-    are in a camera's frame and, when the Moon is up, its center is at least
-    ``moon_radius`` from the Moon.
+    are in a camera's frame.
 
     Parameters
     ----------
     time : `datetime.datetime`
         A UTC time.
-    moon_radius : `float`
-        Radius around the Moon with no visible tiles, in degrees.
 
     Returns
     -------
     visible : `numpy.ndarray`
         Whether each tile of a NEST-ordered map is visible.
     """
-    return seen_by(tile_points_seen(time), CAMERA_OUTLINES) & moon_mask(time, moon_radius)
+    return seen_by(tile_points_seen(time), CAMERA_OUTLINES)
 
 
 def sky_map(
-    extinction: np.ndarray, time: datetime, moon_radius: float, dropped_cameras: Iterable[str] = ()
+    extinction: np.ndarray, time: datetime, dropped_cameras: Iterable[str] = ()
 ) -> tuple[np.ndarray, np.ndarray]:
     """Turn extinction in the ground-fixed frame into a DREAM map.
 
@@ -699,8 +668,6 @@ def sky_map(
         Extinction, as a RING-ordered HEALPix map in the ground-fixed frame.
     time : `datetime.datetime`
         UTC time of the map.
-    moon_radius : `float`
-        Radius around the Moon with no visible tiles, in degrees.
     dropped_cameras : `collections.abc.Iterable` [`str`]
         Cameras with no data for this map. As in DREAM's maps, the tiles
         that only they see are still visible, but have no extinction.
@@ -715,7 +682,7 @@ def sky_map(
         Whether each tile is visible.
     """
     seen = tile_points_seen(time)
-    visible = seen_by(seen, CAMERA_OUTLINES) & moon_mask(time, moon_radius)
+    visible = seen_by(seen, CAMERA_OUTLINES)
     dropped = set(dropped_cameras)
     measured = visible & seen_by(seen, [camera for camera in CAMERA_OUTLINES if camera not in dropped])
 

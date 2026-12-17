@@ -29,14 +29,7 @@ import numpy as np
 from lsst.ts.dream.csc.mock import random_sky
 from lsst.ts.dream.csc.mock.cloud_map import NPIX, NSIDE
 
-# Night of 2026-12-14, with the Moon 39 deg up at 00:32 UTC.
-MOON_UP = datetime(2026, 12, 15, 0, 32, tzinfo=timezone.utc)
-
-
-def moon_direction(time: datetime) -> np.ndarray:
-    days = time.timestamp() / 86400
-    position = erfa.moon98(2440587.5, days + 69.184 / 86400)[0]
-    return position / np.linalg.norm(position)
+TIME = datetime(2026, 12, 15, 0, 32, tzinfo=timezone.utc)
 
 
 class FieldTestCase(unittest.TestCase):
@@ -183,7 +176,7 @@ class SkyMapTestCase(unittest.TestCase):
             datetime(2026, 6, 15, 4, 0, tzinfo=timezone.utc),
         ):
             with self.subTest(time=time):
-                visible = random_sky.visible_tiles(time, moon_radius=0)
+                visible = random_sky.visible_tiles(time)
                 # DREAM's maps of 2025-06-24 have about 3880 visible tiles.
                 self.assertAlmostEqual(visible.sum(), 3880, delta=50)
                 self.assertGreater(self.altitudes(time)[visible].min(), 15)
@@ -199,33 +192,18 @@ class SkyMapTestCase(unittest.TestCase):
         directions = []
         for hour in (2, 8):
             time = datetime(2026, 12, 15, hour, 0, tzinfo=timezone.utc)
-            visible = random_sky.visible_tiles(time, moon_radius=0)
+            visible = random_sky.visible_tiles(time)
             alt, az = self.local(time)
             directions.append((np.histogram(az[visible], bins=12, range=(0, 360))[0], alt[visible].min()))
         np.testing.assert_allclose(directions[0][0], directions[1][0], rtol=0.1)
 
-    def test_moon(self) -> None:
-        unmasked = random_sky.visible_tiles(MOON_UP, moon_radius=0)
-        visible = random_sky.visible_tiles(MOON_UP, moon_radius=30)
-        tiles = np.array(hp.pix2vec(NSIDE, np.arange(NPIX), nest=True)).T
-        separation = np.degrees(np.arccos(tiles @ moon_direction(MOON_UP)))
-        np.testing.assert_array_equal(visible, unmasked & (separation >= 30))
-        self.assertGreater((unmasked & ~visible).sum(), 100)
-
-    def test_moon_below_horizon(self) -> None:
-        # The Moon set before 07:00 UTC on 2026-12-15.
-        time = datetime(2026, 12, 15, 7, 0, tzinfo=timezone.utc)
-        np.testing.assert_array_equal(
-            random_sky.visible_tiles(time, moon_radius=30), random_sky.visible_tiles(time, moon_radius=0)
-        )
-
     def test_sky_map(self) -> None:
         parameters = random_sky.random_parameters({"coverage": 0.5})
         cloud_field = random_sky.CloudField(1234, parameters, 0)
-        clouds, visible = random_sky.sky_map(cloud_field.extinction(), MOON_UP, moon_radius=30)
+        clouds, visible = random_sky.sky_map(cloud_field.extinction(), TIME)
         self.assertEqual(clouds.dtype, np.float32)
         self.assertEqual(clouds.shape, (NPIX,))
-        np.testing.assert_array_equal(visible, random_sky.visible_tiles(MOON_UP, moon_radius=30))
+        np.testing.assert_array_equal(visible, random_sky.visible_tiles(TIME))
         self.assertTrue(np.isnan(clouds[~visible]).all())
         self.assertTrue(np.isfinite(clouds[visible]).all())
         self.assertGreater((clouds[visible] > 0).mean(), 0.2)
@@ -237,7 +215,7 @@ class SkyMapTestCase(unittest.TestCase):
         field = np.zeros(hp.nside2npix(random_sky.NSIDE))
         field[hp.query_disc(random_sky.NSIDE, hp.ang2vec(0, 0, lonlat=True), np.radians(10))] = 1
         time = datetime(2026, 12, 15, 4, 0, tzinfo=timezone.utc)
-        clouds, visible = random_sky.sky_map(field, time, moon_radius=0)
+        clouds, visible = random_sky.sky_map(field, time)
         altitudes = self.altitudes(time)
         self.assertGreater(altitudes[clouds > 0.5].min(), 75)
         self.assertGreater((clouds > 0.5).sum(), 10)
@@ -246,8 +224,8 @@ class SkyMapTestCase(unittest.TestCase):
         parameters = random_sky.random_parameters({"preset": "overcast"})
         extinction = random_sky.CloudField(1234, parameters, 0).extinction()
         time = datetime(2026, 12, 15, 4, 0, tzinfo=timezone.utc)
-        clouds, visible = random_sky.sky_map(extinction, time, moon_radius=0)
-        dropped, dropped_visible = random_sky.sky_map(extinction, time, moon_radius=0, dropped_cameras={"W"})
+        clouds, visible = random_sky.sky_map(extinction, time)
+        dropped, dropped_visible = random_sky.sky_map(extinction, time, dropped_cameras={"W"})
         # As in DREAM's map of 2025-06-24T10:52:52, without the W camera,
         # the 680 or so tiles only it sees have no data but are still
         # visible.
@@ -262,7 +240,7 @@ class SkyMapTestCase(unittest.TestCase):
         extinction = random_sky.CloudField(1234, random_sky.random_parameters({}), 0).extinction()
         time = datetime(2026, 12, 15, 4, 0, tzinfo=timezone.utc)
         clouds, visible = random_sky.sky_map(
-            extinction, time, moon_radius=0, dropped_cameras=set(random_sky.CAMERA_OUTLINES)
+            extinction, time, dropped_cameras=set(random_sky.CAMERA_OUTLINES)
         )
         self.assertTrue(visible.any())
         self.assertTrue(np.isnan(clouds).all())

@@ -19,23 +19,30 @@
 # You should have received a copy of the GNU General Public License
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
-__all__ = ["ProductSource", "AutoProducts", "FileProducts", "make_product_source"]
+__all__ = ["DEFAULT_CADENCE", "ProductSource", "RandomProducts", "ReplayProducts", "make_product_source"]
 
 import abc
 import hashlib
 import json
+import math
 import pathlib
 import threading
-from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
-from . import schedule
+import numpy as np
+
+from . import random_sky, schedule
 from .cloud_map import make_cloud_map
 
 # How long simulated files stay available for download after they are
 # announced.
 CONTENT_LIFETIME = timedelta(hours=1)
+
+# Seconds between cloud maps: one per block of frames, as DREAM does.
+DEFAULT_CADENCE = schedule.CLOUD_BLOCK * schedule.FRAME_PERIOD
 
 
 class ProductSource(abc.ABC):
@@ -44,10 +51,16 @@ class ProductSource(abc.ABC):
     Each call to `poll` returns the products that became available since the
     previous call. The first call starts the clock and returns nothing, so
     products from before the simulation started are never announced.
+
+    Attributes
+    ----------
+    start_time : `datetime.datetime` | `None`
+        UTC time of the first poll, or `None` before it.
     """
 
     def __init__(self) -> None:
-        self._last_poll: datetime | None = None
+        self.start_time: datetime | None = None
+        self.last_poll: datetime | None = None
 
     def poll(self, now: datetime) -> list[dict[str, Any]]:
         """Get the products that became available since the last poll.
@@ -63,8 +76,9 @@ class ProductSource(abc.ABC):
             The products, as DREAM describes them in its response to
             ``getNewDataProducts``.
         """
-        last_poll, self._last_poll = self._last_poll, now
+        last_poll, self.last_poll = self.last_poll, now
         if last_poll is None:
+            self.start_time = now
             return []
         return self.due(last_poll, now)
 
@@ -104,9 +118,9 @@ class ProductSource(abc.ABC):
         raise NotImplementedError
 
 
-def _describe(
+def describe(
     kind: str,
-    type_: str,
+    product_type: str,
     seq: list[int],
     server: str,
     filename: str,
@@ -117,7 +131,7 @@ def _describe(
     """Describe a product the way DREAM does in ``getNewDataProducts``."""
     return {
         "kind": kind,
-        "type": type_,
+        "type": product_type,
         "seq": list(seq),
         "start": start.isoformat(),
         "end": end.isoformat(),
@@ -128,47 +142,83 @@ def _describe(
     }
 
 
-class AutoProducts(ProductSource):
-    """Products on DREAM's real schedule, with simulated contents.
+@dataclass(frozen=True)
+class Failures:
+    """What goes wrong with one cloud map."""
 
-    The schedule is that of `schedule.announcements`. A raw frame contains
-    a JSON description of itself. A cloud map has DREAM's layout, with the
-    same extinction everywhere.
+    dropped: bool
+    late: bool
+    stale: bool
+    all_nan: bool
+
+
+class RandomProducts(ProductSource):
+    """Products on DREAM's real schedule, with a random sky.
+
+    The schedule is that of `schedule.announcements`. A raw frame contains a
+    JSON description of itself. A cloud map has DREAM's layout and shows a
+    `random_sky.CloudField` that starts with the night's first map and
+    evolves from one map to the next.
+
+    About ``camera_dropouts`` times a night, a map is missing one of the
+    cameras; see `camera_dropout_plan`.
+
+    The map index of the field is the number of the map's first frame, so the
+    maps depend only on the seed, the parameters and the cadence, not on when
+    the source started.
 
     Parameters
     ----------
     seed : `int`
-        Seed for the simulated sky. For now the extinction in every cloud
-        map tile is ``seed`` magnitudes.
+        Seed for the simulated sky.
+    parameters : `dict` | `None`
+        Parameters from `random_sky.random_parameters`, or `None` for
+        `random_sky.DEFAULTS`.
+    cadence : `float`
+        Seconds between cloud maps. Maps are made at the end of a block of
+        frames: the first of each night, then the first at or after each
+        ``cadence`` from it. Defaults to `DEFAULT_CADENCE`, a map for every
+        block.
     roof_open : `bool`
         Whether the dome opens at night. If not, there are no science frames
         or cloud maps. Defaults to `True`.
     """
 
-    def __init__(self, seed: int, roof_open: bool = True) -> None:
+    def __init__(
+        self,
+        seed: int,
+        parameters: dict[str, Any] | None = None,
+        cadence: float = DEFAULT_CADENCE,
+        roof_open: bool = True,
+    ) -> None:
         super().__init__()
         self.seed = seed
+        self.parameters = dict(random_sky.DEFAULTS if parameters is None else parameters)
+        self.cadence = cadence
         self.roof_open = roof_open
-        self._lock = threading.Lock()
+        self.lock = threading.Lock()
         # Contents of each announced file, and when it was announced.
-        self._files: dict[str, tuple[datetime, bytes]] = {}
+        self.files: dict[str, tuple[datetime, bytes]] = {}
+        # Science frames of each night, by day-obs.
+        self.nights: dict[str, range | None] = {}
+        # Cameras missing from each map of a night, by day-obs.
+        self.dropout_plans: dict[str, dict[int, set[str]]] = {}
+        # The field of the latest night, at its latest map.
+        self.cloud_field: random_sky.CloudField | None = None
 
     def due(self, begin: datetime, end: datetime) -> list[dict[str, Any]]:
+        late_seconds = self.parameters["late_seconds"] if self.parameters["late_fraction"] > 0 else 0
+        announced = schedule.announcements(begin - timedelta(seconds=late_seconds), end, self.roof_open)
+
         products = []
         files: dict[str, tuple[datetime, bytes]] = {}
-        cloud_maps: dict[int, dict[str, bytes]] = {}
-        for announcement in schedule.announcements(begin, end, self.roof_open):
-            if announcement.kind == "cloud":
-                block = announcement.seq[0]
-                if block not in cloud_maps:
-                    cloud_maps[block] = self._make_cloud_map(announcement)
-                suffix = next(s for s in cloud_maps[block] if announcement.filename.endswith(s))
-                content = cloud_maps[block][suffix]
-            else:
-                content = self._make_raw(announcement)
+        for announcement in announced:
+            if announcement.kind != "image" or not begin < announcement.time <= end:
+                continue
+            content = self.make_raw(announcement)
             files[announcement.filename] = (announcement.time, content)
             products.append(
-                _describe(
+                describe(
                     announcement.kind,
                     announcement.type,
                     announcement.seq,
@@ -180,19 +230,142 @@ class AutoProducts(ProductSource):
                 )
             )
 
-        with self._lock:
-            self._files.update(files)
+        blocks = {a.seq[0]: a for a in announced if a.kind == "cloud"}
+        for block, announcement in sorted(blocks.items()):
+            if not self.is_published(block, announcement.end):
+                continue
+            failures = self.failures(block)
+            time = announcement.time
+            if failures.late:
+                time += timedelta(seconds=self.parameters["late_seconds"])
+            if failures.dropped or not begin < time <= end:
+                continue
+            start, block_end = announcement.start, announcement.end
+            if failures.stale:
+                start -= timedelta(seconds=self.parameters["stale_seconds"])
+                block_end -= timedelta(seconds=self.parameters["stale_seconds"])
+            contents = self.make_cloud_map(announcement, failures, time, start, block_end)
+            for filename, content in zip(schedule.cloud_filenames(start, block_end), contents):
+                files[filename] = (time, content)
+                products.append(
+                    describe("cloud", "sys", announcement.seq, "B", filename, start, block_end, content)
+                )
+
+        with self.lock:
+            self.files.update(files)
             oldest = end - CONTENT_LIFETIME
-            for filename in [name for name, (time, _) in self._files.items() if time < oldest]:
-                del self._files[filename]
-        return products
+            for filename in [name for name, (time, _) in self.files.items() if time < oldest]:
+                del self.files[filename]
+        return sorted(products, key=lambda p: (p["end"], p["filename"]))
 
     def content(self, filename: str) -> bytes | None:
-        with self._lock:
-            entry = self._files.get(filename)
+        with self.lock:
+            entry = self.files.get(filename)
         return None if entry is None else entry[1]
 
-    def _make_raw(self, announcement: schedule.Announcement) -> bytes:
+    def night_frames(self, time: datetime) -> range | None:
+        """Find the science frames of the night in progress at a time."""
+        night = schedule.day_obs(time)
+        if night not in self.nights:
+            self.nights[night] = schedule.night_science_frames(time, self.roof_open)
+        return self.nights[night]
+
+    def first_block(self, time: datetime) -> int | None:
+        """Find the first cloud block of the night in progress at a time."""
+        frames = self.night_frames(time)
+        return None if frames is None else frames.start // schedule.CLOUD_BLOCK * schedule.CLOUD_BLOCK
+
+    def camera_dropout_plan(self, time: datetime) -> dict[int, set[str]]:
+        """Decide which maps of a night lose a camera.
+
+        The number of dropouts in a night is drawn from a Poisson
+        distribution with a mean of the ``camera_dropouts`` parameter. Each
+        removes one camera, chosen at random, from one of the night's maps,
+        chosen at random.
+
+        Parameters
+        ----------
+        time : `datetime.datetime`
+            A UTC time during the night.
+
+        Returns
+        -------
+        plan : `dict` [`int`, `set` [`str`]]
+            Cameras missing from each map that loses any, by the map's first
+            frame.
+        """
+        night = schedule.day_obs(time)
+        if night not in self.dropout_plans:
+            plan: dict[int, set[str]] = {}
+            frames = self.night_frames(time)
+            first_block = self.first_block(time)
+            if frames is not None and first_block is not None:
+                maps = [
+                    block
+                    for block in range(first_block, frames.stop, schedule.CLOUD_BLOCK)
+                    if self.map_number(block, first_block) is not None
+                ]
+                rng = np.random.default_rng([self.seed, first_block, 2])
+                for _ in range(rng.poisson(self.parameters["camera_dropouts"])):
+                    block = maps[rng.integers(len(maps))]
+                    camera = schedule.CAMERAS[rng.integers(len(schedule.CAMERAS))]
+                    plan.setdefault(block, set()).add(camera)
+            self.dropout_plans[night] = plan
+        return self.dropout_plans[night]
+
+    def map_number(self, block: int, first_block: int) -> int | None:
+        """Count the maps of a night up to a block.
+
+        Returns
+        -------
+        number : `int` | `None`
+            How many maps the night has had before ``block``, or `None` if
+            there is no map for ``block``.
+        """
+        n = (block - first_block) // schedule.CLOUD_BLOCK
+        block_seconds = schedule.CLOUD_BLOCK * schedule.FRAME_PERIOD
+        # Cadence steps up to the end of block n, counted from the end of the
+        # first block; the tolerance keeps a cadence of exactly one block
+        # from losing blocks to rounding.
+        steps = math.floor(n * block_seconds / self.cadence + 1e-9)
+        previous_steps = math.floor((n - 1) * block_seconds / self.cadence + 1e-9)
+        if n > 0 and steps == previous_steps:
+            return None
+        return steps
+
+    def is_published(self, block: int, end: datetime) -> bool:
+        """Decide whether a block of science frames, ending at ``end``, has
+        a cloud map."""
+        first_block = self.first_block(end)
+        return first_block is not None and self.map_number(block, first_block) is not None
+
+    def failures(self, block: int) -> Failures:
+        """Decide what goes wrong with the cloud map for a block."""
+        draws = np.random.default_rng([self.seed, block, 1]).random(4)
+        return Failures(
+            dropped=bool(draws[0] < self.parameters["dropout_fraction"]),
+            late=bool(draws[1] < self.parameters["late_fraction"]),
+            stale=bool(draws[2] < self.parameters["stale_fraction"]),
+            all_nan=bool(draws[3] < self.parameters["nan_fraction"]),
+        )
+
+    def field_at(self, block: int, end: datetime) -> random_sky.CloudField:
+        """Evolve the night's cloud field to the map for a block of frames
+        ending at ``end``."""
+        first_block = self.first_block(end)
+        assert first_block is not None
+        cloud_field = self.cloud_field
+        if cloud_field is None or not first_block <= cloud_field.map_index <= block:
+            cloud_field = random_sky.CloudField(self.seed, self.parameters, first_block)
+        block_seconds = schedule.CLOUD_BLOCK * schedule.FRAME_PERIOD
+        for later in range(cloud_field.map_index + schedule.CLOUD_BLOCK, block + 1, schedule.CLOUD_BLOCK):
+            if self.map_number(later, first_block) is not None:
+                seconds = (later - cloud_field.map_index) / schedule.CLOUD_BLOCK * block_seconds
+                cloud_field.step(later, seconds)
+        self.cloud_field = cloud_field
+        return cloud_field
+
+    def make_raw(self, announcement: schedule.Announcement) -> bytes:
         """Make the contents of a raw frame: a description of the frame."""
         description = {
             "kind": announcement.kind,
@@ -205,74 +378,123 @@ class AutoProducts(ProductSource):
         }
         return (json.dumps(description) + "\n").encode()
 
-    def _make_cloud_map(self, announcement: schedule.Announcement) -> dict[str, bytes]:
-        """Make the contents of a cloud map's files, by suffix."""
-        middle = announcement.start + (announcement.end - announcement.start) / 2
-        hdf5, fits_gz = make_cloud_map(
-            lstmin=announcement.seq[0],
-            middle=middle,
-            delay=(announcement.time - middle).total_seconds(),
-            value=float(self.seed),
+    def make_cloud_map(
+        self,
+        announcement: schedule.Announcement,
+        failures: Failures,
+        time: datetime,
+        start: datetime,
+        end: datetime,
+    ) -> list[bytes]:
+        """Make the contents of a cloud map's files.
+
+        Parameters
+        ----------
+        announcement : `schedule.Announcement`
+            When DREAM would announce the map, and for which frames.
+        failures : `Failures`
+            What goes wrong with the map.
+        time : `datetime.datetime`
+            UTC time the map is announced.
+        start, end : `datetime.datetime`
+            UTC start and end of the frames, as the map gives them.
+
+        Returns
+        -------
+        contents : `list` [`bytes`]
+            Contents of each file, in the order of `schedule.CLOUD_SUFFIXES`.
+        """
+        block = announcement.seq[0]
+        true_middle = announcement.start + (announcement.end - announcement.start) / 2
+        cloud_field = self.field_at(block, announcement.end)
+        dropped_cameras = self.camera_dropout_plan(announcement.end).get(block, set())
+        clouds, visible = random_sky.sky_map(
+            cloud_field.extinction(), true_middle, self.parameters["moon_radius"], dropped_cameras
         )
-        return {".hdf5": hdf5, ".fits.gz": fits_gz}
+        if failures.all_nan:
+            clouds = np.full_like(clouds, np.nan)
+        middle = start + (end - start) / 2
+        hdf5, fits_gz = make_cloud_map(block, middle, (time - middle).total_seconds(), clouds, visible)
+        by_suffix = {".hdf5": hdf5, ".fits.gz": fits_gz}
+        return [by_suffix[suffix] for suffix in schedule.CLOUD_SUFFIXES]
 
 
-def _parse_utc(value: datetime | str) -> datetime:
-    """Read a time from configuration; a time without a zone is UTC."""
-    time = value if isinstance(value, datetime) else datetime.fromisoformat(value)
-    return time if time.tzinfo is not None else time.replace(tzinfo=timezone.utc)
+class ReplayProducts(ProductSource):
+    """Cloud map files from a directory, published in turn.
 
-
-class FileProducts(ProductSource):
-    """Cloud map files from a directory, each announced at a given time.
-
-    Each file is announced as a cloud map from server B, as if DREAM had
-    finished it at the given time.
+    Files are grouped by name without suffix, so a map's .fits.gz and .hdf5
+    files go out together, and the groups are published in sorted order,
+    starting over after the last. A group is published every ``cadence``
+    seconds from the first poll, at night only. Each file is announced as a
+    cloud map from server B, as if DREAM had made it at that time.
 
     Parameters
     ----------
     directory : `str` | `pathlib.Path`
-        Directory that holds the files.
-    entries : `list` [`list`]
-        Pairs of time and filename, relative to ``directory``. The time is a
-        `datetime.datetime` or an ISO 8601 string; a time without a zone is
-        UTC.
+        Directory that holds the files. Hidden files and subdirectories are
+        ignored.
+    cadence : `float`
+        Seconds between publications. Defaults to `DEFAULT_CADENCE`.
 
     Raises
     ------
     FileNotFoundError
-        If a file is not in ``directory``.
+        If ``directory`` does not exist.
+    ValueError
+        If ``directory`` has no files.
     """
 
-    def __init__(self, directory: str | pathlib.Path, entries: list[list[Any]]) -> None:
+    def __init__(self, directory: str | pathlib.Path, cadence: float = DEFAULT_CADENCE) -> None:
         super().__init__()
         self.directory = pathlib.Path(directory)
-        self.entries = sorted(((_parse_utc(time), name) for time, name in entries), key=lambda e: e[0])
-        for _, name in self.entries:
-            if not (self.directory / name).is_file():
-                raise FileNotFoundError(f"Cloud map {name} not found in {self.directory}")
+        self.cadence = cadence
+        if not self.directory.is_dir():
+            raise FileNotFoundError(f"Cloud map directory {self.directory} not found")
+        groups: dict[str, list[pathlib.Path]] = {}
+        for path in self.directory.iterdir():
+            if path.is_file() and not path.name.startswith("."):
+                groups.setdefault(self.stem(path.name), []).append(path)
+        if not groups:
+            raise ValueError(f"No cloud map files in {self.directory}")
+        self.groups = [sorted(groups[stem]) for stem in sorted(groups)]
+        # Number of groups published so far.
+        self.published = 0
         # Path of each announced file, by its DREAM filename.
-        self._paths: dict[str, pathlib.Path] = {}
+        self.paths: dict[str, pathlib.Path] = {}
+
+    @staticmethod
+    def stem(name: str) -> str:
+        """Remove a cloud map suffix, or else the last suffix, from a name."""
+        for suffix in schedule.CLOUD_SUFFIXES:
+            if name.endswith(suffix):
+                return name[: -len(suffix)]
+        return pathlib.Path(name).stem
 
     def due(self, begin: datetime, end: datetime) -> list[dict[str, Any]]:
+        assert self.start_time is not None
+        first = math.floor((begin - self.start_time).total_seconds() / self.cadence) + 1
+        last = math.floor((end - self.start_time).total_seconds() / self.cadence)
         products = []
-        for time, name in self.entries:
-            if not begin < time <= end:
+        for step in range(first, last + 1):
+            time = self.start_time + timedelta(seconds=step * self.cadence)
+            if not schedule.is_night(time):
                 continue
-            path = self.directory / name
+            group = self.groups[self.published % len(self.groups)]
+            self.published += 1
             block_end = time - timedelta(seconds=schedule.CLOUD_DEADLINE)
             start = block_end - timedelta(seconds=schedule.CLOUD_BLOCK * schedule.FRAME_PERIOD)
-            first = schedule.frame_at(start)
-            filename = f"{schedule.CLOUD_DIR}/{schedule.day_obs(start)}/{path.name}"
-            self._paths[filename] = path
-            seq = list(range(first, first + schedule.CLOUD_SEQS))
-            products.append(
-                _describe("cloud", "sys", seq, "B", filename, start, block_end, path.read_bytes())
-            )
+            first_frame = schedule.frame_at(start)
+            seq = list(range(first_frame, first_frame + schedule.CLOUD_SEQS))
+            for path in group:
+                filename = f"{schedule.CLOUD_DIR}/{schedule.day_obs(start)}/{path.name}"
+                self.paths[filename] = path
+                products.append(
+                    describe("cloud", "sys", seq, "B", filename, start, block_end, path.read_bytes())
+                )
         return products
 
     def content(self, filename: str) -> bytes | None:
-        path = self._paths.get(filename)
+        path = self.paths.get(filename)
         return None if path is None else path.read_bytes()
 
 
@@ -283,19 +505,33 @@ def make_product_source(config: SimpleNamespace) -> ProductSource | None:
     ----------
     config : `types.SimpleNamespace`
         CSC configuration. The CSC does not fill in schema defaults, so a
-        missing ``simulated_data_products`` means off, and a missing
-        ``simulated_data_seed`` means 0.
+        missing ``simulated_data_products`` means off, and missing
+        ``simulation_mode_parameters`` mean the defaults.
 
     Returns
     -------
     source : `ProductSource` | `None`
         The source, or `None` if ``simulated_data_products`` is off.
+
+    Raises
+    ------
+    ValueError
+        If the mode or the preset is unknown, or replay mode finds no files.
+    FileNotFoundError
+        If replay mode's directory does not exist.
     """
     mode = getattr(config, "simulated_data_products", "off")
     if mode in ("off", False):  # YAML reads an unquoted off as false.
         return None
-    if mode == "auto":
-        return AutoProducts(seed=getattr(config, "simulated_data_seed", 0))
-    if mode == "files":
-        return FileProducts(config.cloudmaps_dir, config.cloudmaps)
+    simulation_parameters = getattr(config, "simulation_mode_parameters", None) or {}
+    cadence = simulation_parameters.get("cadence", DEFAULT_CADENCE)
+    if mode == "random":
+        random_config = simulation_parameters.get("random", {})
+        return RandomProducts(
+            seed=random_config.get("seed", 0),
+            parameters=random_sky.random_parameters(random_config),
+            cadence=cadence,
+        )
+    if mode == "replay":
+        return ReplayProducts(config.cloudmaps_dir, cadence)
     raise ValueError(f"Unknown simulated_data_products {mode!r}")

@@ -34,6 +34,7 @@ from datetime import datetime, timedelta, timezone
 
 import h5py
 import jsonschema
+import numpy as np
 import yaml
 from astropy.time import Time
 
@@ -732,19 +733,53 @@ class CscTestCase(salobj.BaseCscTestCase, unittest.IsolatedAsyncioTestCase):
 
         # Unquoted, YAML reads off as false.
         validator.validate(dict(base, simulated_data_products=False))
-        validator.validate(dict(base, simulated_data_products="auto", simulated_data_seed=3))
+        validator.validate(dict(base, simulated_data_products="random"))
         validator.validate(
             dict(
                 base,
-                simulated_data_products="files",
-                cloudmaps_dir="/data",
-                cloudmaps=[[datetime(2026, 12, 15, 20, 30), "a.hdf5"], ["2026-12-15T20:30:00", "a.fits.gz"]],
+                simulated_data_products="random",
+                simulation_mode_parameters=dict(
+                    cadence=300,
+                    random=dict(
+                        seed=1234,
+                        preset="scattered",
+                        coverage=0.3,
+                        coverage_start=0.0,
+                        coverage_end=0.9,
+                        ramp_hours=3,
+                        extinction_scale=0.5,
+                        spectral_index=3.5,
+                        wind_speed=10,
+                        wind_direction=270,
+                        persistence=0.95,
+                        persistence_time=300,
+                        moon_radius=30,
+                        camera_dropouts=2,
+                        dropout_fraction=0.0,
+                        late_fraction=0.1,
+                        late_seconds=60,
+                        stale_fraction=0.1,
+                        stale_seconds=600,
+                        nan_fraction=0.1,
+                    ),
+                ),
             )
         )
-        with self.assertRaises(jsonschema.ValidationError):
-            validator.validate(dict(base, simulated_data_products="files", cloudmaps_dir="/data"))
-        with self.assertRaises(jsonschema.ValidationError):
-            validator.validate(dict(base, simulated_data_products="sometimes"))
+        validator.validate(dict(base, simulated_data_products="replay", cloudmaps_dir="/data"))
+        bad_configs = [
+            dict(simulated_data_products="replay"),
+            dict(simulated_data_products="replay", cloudmaps_dir=""),
+            dict(simulated_data_products="sometimes"),
+            dict(simulation_mode_parameters=dict(cadence=0)),
+            dict(simulation_mode_parameters=dict(random=dict(preset="hail"))),
+            dict(simulation_mode_parameters=dict(random=dict(coverage=1.5))),
+            dict(simulation_mode_parameters=dict(random=dict(seed=-1))),
+            dict(simulation_mode_parameters=dict(random=dict(wind=10))),
+        ]
+        for bad in bad_configs:
+            with self.subTest(bad=bad):
+                with self.assertRaises(jsonschema.ValidationError):
+                    validator.validate(dict(base, **bad))
 
     async def next_upload(self):
         """Wait for the next uploaded file and get its key and contents."""
@@ -765,8 +800,8 @@ class CscTestCase(salobj.BaseCscTestCase, unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(asyncio.TimeoutError):
                 await self.remote.evt_largeFileObjectAvailable.next(flush=False, timeout=15)
 
-    async def test_simulated_products_auto(self):
-        logging.info("test_simulated_products_auto")
+    async def test_simulated_products_random(self):
+        logging.info("test_simulated_products_random")
         with unittest.mock.patch.object(
             MockDream, "serve_file", autospec=True, side_effect=MockDream.serve_file
         ) as serve_file:
@@ -775,7 +810,10 @@ class CscTestCase(salobj.BaseCscTestCase, unittest.IsolatedAsyncioTestCase):
                 config_dir=TEST_CONFIG_DIR,
                 simulation_mode=1,
                 own_mock=True,
-                config_changes=dict(simulated_data_products="auto", simulated_data_seed=3),
+                config_changes=dict(
+                    simulated_data_products="random",
+                    simulation_mode_parameters=dict(random=dict(seed=3, preset="overcast")),
+                ),
                 mock_clock=running_clock(datetime(2026, 12, 15, 0, 32, 15, tzinfo=timezone.utc)),
             ):
                 uploads = {}
@@ -795,31 +833,30 @@ class CscTestCase(salobj.BaseCscTestCase, unittest.IsolatedAsyncioTestCase):
                 self.assertRegex(key, r"_[NESWC]_image_science_\d+_\d+_r0\.fits$")
         (hdf5,) = [content for key, content in uploads.items() if key.endswith(".hdf5")]
         with h5py.File(io.BytesIO(hdf5), "r") as f:
-            self.assertEqual(f["clouds"][0], 3)
+            clouds, visible = f["clouds"][()], f["mask_visible"][()]
+            self.assertTrue(np.isnan(clouds[~visible]).all())
+            self.assertGreater(np.nanmax(clouds), 0)
 
         # Each file is downloaded from DREAM once.
         served = collections.Counter(call.args[1].url.path for call in serve_file.call_args_list)
         self.assertEqual(set(served.values()), {1})
 
-    async def test_simulated_products_files(self):
-        logging.info("test_simulated_products_files")
-        start = datetime(2026, 12, 15, 20, 30, tzinfo=timezone.utc)
+    async def test_simulated_products_replay(self):
+        logging.info("test_simulated_products_replay")
+        start = datetime(2026, 12, 16, 4, 0, tzinfo=timezone.utc)
         with tempfile.TemporaryDirectory() as cloudmaps_dir:
             files = {"map1.hdf5": b"map 1 hdf5", "map1.fits.gz": b"map 1 fits", "map2.hdf5": b"map 2 hdf5"}
             for name, content in files.items():
                 (pathlib.Path(cloudmaps_dir) / name).write_bytes(content)
-            cloudmaps = [
-                [start + timedelta(seconds=3), "map1.hdf5"],
-                [start + timedelta(seconds=3), "map1.fits.gz"],
-                [start + timedelta(seconds=8), "map2.hdf5"],
-            ]
             async with self.make_csc(
                 initial_state=salobj.State.ENABLED,
                 config_dir=TEST_CONFIG_DIR,
                 simulation_mode=1,
                 own_mock=True,
                 config_changes=dict(
-                    simulated_data_products="files", cloudmaps_dir=cloudmaps_dir, cloudmaps=cloudmaps
+                    simulated_data_products="replay",
+                    cloudmaps_dir=cloudmaps_dir,
+                    simulation_mode_parameters=dict(cadence=3),
                 ),
                 mock_clock=running_clock(start),
             ):
@@ -828,5 +865,5 @@ class CscTestCase(salobj.BaseCscTestCase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sorted(uploads.values()), sorted(files.values()))
         for key in uploads:
             self.assertRegex(
-                key, r"^DREAM/dream/2026/12/15/DREAM_dream_2026-12-15T20:2\d:\d\d\.\d{3}_B_cloud_sys_"
+                key, r"^DREAM/dream/2026/12/15/DREAM_dream_2026-12-16T03:59:\d\d\.\d{3}_B_cloud_sys_"
             )

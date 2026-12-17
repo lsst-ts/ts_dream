@@ -32,7 +32,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 
 from lsst.ts import tcpip
-from lsst.ts.dream.csc.mock import AutoProducts, MockDream
+from lsst.ts.dream.csc.mock import MockDream, RandomProducts
 
 logging.basicConfig(format="%(asctime)s:%(levelname)s:%(name)s:%(message)s", level=logging.DEBUG)
 
@@ -174,7 +174,7 @@ class MockDreamProductSourceTestCase(unittest.IsolatedAsyncioTestCase):
             host="127.0.0.1",
             port=0,
             send_products=False,
-            product_source=AutoProducts(seed=1),
+            product_source=RandomProducts(seed=1),
             clock=lambda: self.now,
         )
         await self.srv.start_task

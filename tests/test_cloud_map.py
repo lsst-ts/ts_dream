@@ -105,9 +105,19 @@ NPIX = 12288
 MIDDLE = datetime(2026, 12, 15, 0, 31, 57, 107000, tzinfo=timezone.utc)
 
 
+def example_map() -> tuple[np.ndarray, np.ndarray]:
+    """Extinction from 0 to 1 mag in the first half of the tiles, which
+    are visible, and NaN in the rest."""
+    visible = np.arange(NPIX) < NPIX // 2
+    clouds = np.full(NPIX, np.nan, dtype=np.float32)
+    clouds[visible] = np.linspace(0, 1, visible.sum())
+    return clouds, visible
+
+
 class CloudMapTestCase(unittest.TestCase):
     def setUp(self) -> None:
-        self.hdf5, self.fits_gz = make_cloud_map(lstmin=68987765, middle=MIDDLE, delay=56.1, value=0.25)
+        self.clouds, self.visible = example_map()
+        self.hdf5, self.fits_gz = make_cloud_map(68987765, MIDDLE, 56.1, self.clouds, self.visible)
 
     def test_hdf5_layout(self) -> None:
         with h5py.File(io.BytesIO(self.hdf5), "r") as f:
@@ -124,11 +134,15 @@ class CloudMapTestCase(unittest.TestCase):
             )
             self.assertAlmostEqual(f.attrs["jd"], Time(MIDDLE).jd, places=7)
 
-    def test_hdf5_is_constant(self) -> None:
+    def test_hdf5_contents(self) -> None:
         with h5py.File(io.BytesIO(self.hdf5), "r") as f:
-            np.testing.assert_array_equal(f["clouds"][()], np.float32(0.25))
-            np.testing.assert_array_equal(f["clouds_cleaned"][()], np.float32(0.25))
-            self.assertTrue(f["mask_visible"][()].all())
+            np.testing.assert_array_equal(f["clouds"][()], self.clouds)
+            np.testing.assert_array_equal(f["clouds_cleaned"][()], self.clouds)
+            np.testing.assert_array_equal(f["mask_visible"][()], self.visible)
+            np.testing.assert_array_equal(f["nobs"][()], np.where(self.visible, 100, 0))
+            np.testing.assert_array_equal(f["sigma"][()], np.where(self.visible, 0, np.nan))
+            self.assertEqual((f.attrs["CLOUDSMIN"], f.attrs["CLOUDSMAX"]), (0, 1))
+            self.assertEqual(f.attrs["NOBSMAX"], 100)
 
     def test_fits_layout(self) -> None:
         self.assertEqual(self.fits_gz[:2], b"\x1f\x8b")
@@ -140,10 +154,25 @@ class CloudMapTestCase(unittest.TestCase):
             self.assertTrue(FITS_KEYWORDS <= set(table.header))
             self.assertEqual(table.header["SCHEME"], "NEST")
             self.assertEqual(table.header["INCL_N"], "68987765,68987766,68987767,68987768,68987769")
-            np.testing.assert_array_equal(table.data["clouds"], np.float32(0.25))
+            self.assertEqual((table.header["CLOUDMIN"], table.header["CLOUDMAX"]), (0, 1))
+            np.testing.assert_array_equal(table.data["clouds"], self.clouds)
+            np.testing.assert_array_equal(table.data["mask_visible"], self.visible)
+
+    def test_all_nan(self) -> None:
+        clouds = np.full(NPIX, np.nan, dtype=np.float32)
+        hdf5, fits_gz = make_cloud_map(68987765, MIDDLE, 56.1, clouds, self.visible)
+        with h5py.File(io.BytesIO(hdf5), "r") as f:
+            self.assertTrue(np.isnan(f["clouds"][()]).all())
+            np.testing.assert_array_equal(f["mask_visible"][()], self.visible)
+            self.assertEqual(f.attrs["NOBSMAX"], 0)
+            self.assertTrue(np.isnan(f.attrs["CLOUDSMIN"]))
+        with fits.open(io.BytesIO(gzip.decompress(fits_gz))) as hdus:
+            self.assertTrue(np.isnan(hdus[1].data["clouds"]).all())
+            # FITS headers cannot hold NaN, so the value is undefined.
+            self.assertIsNone(hdus[1].header["CLOUDMIN"])
 
     def test_reproducible(self) -> None:
         self.assertEqual(
             (self.hdf5, self.fits_gz),
-            make_cloud_map(lstmin=68987765, middle=MIDDLE, delay=56.1, value=0.25),
+            make_cloud_map(68987765, MIDDLE, 56.1, *example_map()),
         )

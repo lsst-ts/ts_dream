@@ -116,3 +116,39 @@ class ScheduleTestCase(unittest.TestCase):
 
         dawn = schedule.announcements(utc("2026-12-16T08:40:00"), utc("2026-12-16T09:00:00"), roof_open=False)
         self.assertIn("/tmpdata/raw/20261215CPE/69005953CPEdark.fits", {a.filename for a in dawn})
+
+    def test_cloud_filenames(self) -> None:
+        start = utc("2026-12-15T00:31:41")
+        end = start + timedelta(seconds=schedule.CLOUD_BLOCK * schedule.FRAME_PERIOD)
+        self.assertEqual(
+            schedule.cloud_filenames(start, end),
+            [
+                "/data/products/20261214/DREAM_clouds_2026-12-15T00:31:57_sys.fits.gz",
+                "/data/products/20261214/DREAM_clouds_2026-12-15T00:31:57_sys.hdf5",
+            ],
+        )
+
+    def test_night_science_frames(self) -> None:
+        # The night of 2026-12-14 ran from seq 68987760 until the dome
+        # started to close, 13 frames before the dawn calibrations at seq
+        # 68992425.
+        for time in (
+            "2026-12-15T00:32:00",
+            "2026-12-15T04:00:00",
+            "2026-12-15T08:00:00",
+            "2026-12-15T12:00:00",
+        ):
+            with self.subTest(time=time):
+                frames = schedule.night_science_frames(utc(time))
+                assert frames is not None
+                self.assertEqual(frames.start, 68987760)
+                self.assertEqual(frames.stop, 68992413)
+        # Before the night starts, the most recent night is the one before.
+        before = schedule.night_science_frames(utc("2026-12-15T00:20:00"))
+        assert before is not None
+        self.assertLess(before.stop, 68987760 - 3000)
+        self.assertIsNone(schedule.night_science_frames(utc("2026-12-15T04:00:00"), roof_open=False))
+
+    def test_is_night(self) -> None:
+        self.assertTrue(schedule.is_night(utc("2026-12-15T04:00:00")))
+        self.assertFalse(schedule.is_night(utc("2026-12-15T16:00:00")))

@@ -134,51 +134,166 @@ CONFIG_SCHEMA = yaml.safe_load("""
       simulated_data_products:
         description: >-
           Data products that the mock DREAM publishes in simulation mode.
-          "off" publishes none. "auto" publishes raw frames, calibrations
-          and cloud maps on DREAM's real schedule, with simulated contents.
-          "files" publishes the cloud map files listed in cloudmaps, each
-          at its time. Ignored when not in simulation mode.
+          "off" publishes none. "random" publishes raw frames, calibrations
+          and cloud maps on DREAM's real schedule, with a random sky set by
+          simulation_mode_parameters.random. "replay" publishes the files in
+          cloudmaps_dir in turn, at night. Ignored when not in simulation
+          mode.
         # YAML reads an unquoted off as false.
-        enum: ["off", false, auto, files]
+        enum: ["off", false, random, replay]
         default: "off"
-      simulated_data_seed:
-        description: >-
-          Seed for the simulated sky in "auto" mode. For now, the extinction
-          in every cloud map tile is this many magnitudes.
-        type: integer
-        default: 0
       cloudmaps_dir:
-        description: Directory that holds the cloud map files for "files" mode.
+        description: >-
+          Directory that holds the cloud map files for "replay" mode. Files
+          with the same name apart from the suffix, such as a map's .hdf5
+          and .fits.gz files, are published together, in sorted order,
+          starting over after the last.
         type: string
         default: ""
-      cloudmaps:
-        description: >-
-          Cloud map files to publish in "files" mode, as pairs of time and
-          filename relative to cloudmaps_dir. A time without a time zone is
-          UTC. Several files may have the same time. Times already past when
-          the CSC starts are skipped.
-        type: array
-        items:
-          type: array
-          items:
-            - description: Time to publish the file, ISO 8601.
-            - description: Filename, relative to cloudmaps_dir.
-              type: string
-          minItems: 2
-          maxItems: 2
-        default: []
+      simulation_mode_parameters:
+        description: Settings for simulated data products.
+        type: object
+        additionalProperties: false
+        properties:
+          cadence:
+            description: >-
+              Seconds between cloud maps. In "random" mode, maps come at the
+              end of a block of frames, the first at or after each multiple
+              of cadence from the night's first map. If absent, there is a
+              map for every block of 5 frames, about every 31.9 seconds, as
+              DREAM does.
+            type: number
+            exclusiveMinimum: 0
+          random:
+            description: >-
+              The sky in "random" mode. A preset sets several parameters at
+              once, and any parameter set here overrides the preset's value.
+              The same settings always give the same maps.
+            type: object
+            additionalProperties: false
+            properties:
+              seed:
+                description: Seed for the random sky. Defaults to 0.
+                type: integer
+                minimum: 0
+              preset:
+                description: >-
+                  Named set of parameters. clear has coverage 0; scattered
+                  coverage 0.3, extinction_scale 0.5 and persistence 0.95;
+                  overcast coverage 0.9, extinction_scale 1.5 and
+                  persistence 0.98; front ramps coverage from 0 to 0.9 over
+                  3 hours, and clearing from 0.9 to 0.
+                enum: [clear, scattered, overcast, front, clearing]
+              coverage:
+                description: Fraction of the sky with cloud. Defaults to 0.3.
+                type: number
+                minimum: 0
+                maximum: 1
+              coverage_start:
+                description: >-
+                  Coverage at the start of the night, if it ramps. Defaults
+                  to coverage.
+                type: number
+                minimum: 0
+                maximum: 1
+              coverage_end:
+                description: >-
+                  Coverage at the end of the ramp, if it ramps. Defaults to
+                  coverage.
+                type: number
+                minimum: 0
+                maximum: 1
+              ramp_hours:
+                description: >-
+                  Hours from the night's first map for coverage to ramp from
+                  coverage_start to coverage_end. Defaults to 3.
+                type: number
+                exclusiveMinimum: 0
+              extinction_scale:
+                description: >-
+                  How thick the clouds get: magnitudes of extinction per unit
+                  of the random field above the cloud threshold. Defaults to
+                  0.5.
+                type: number
+                minimum: 0
+              spectral_index:
+                description: >-
+                  Power-law index of the field's angular spectrum; larger
+                  makes bigger, smoother clouds. Defaults to 3.5.
+                type: number
+              wind_speed:
+                description: Speed the clouds drift, in deg/hr. Defaults to 10.
+                type: number
+                minimum: 0
+              wind_direction:
+                description: >-
+                  Where the wind comes from, in degrees east of north.
+                  Defaults to 270.
+                type: number
+              persistence:
+                description: >-
+                  How much of the cloud pattern survives persistence_time;
+                  the rest is replaced by new clouds. Defaults to 0.95.
+                type: number
+                minimum: 0
+                maximum: 1
+              persistence_time:
+                description: Seconds over which persistence applies. Defaults to 300.
+                type: number
+                exclusiveMinimum: 0
+              moon_radius:
+                description: >-
+                  Radius around the Moon, when it is up, with no visible
+                  tiles, in degrees. Defaults to 30.
+                type: number
+                minimum: 0
+              camera_dropouts:
+                description: >-
+                  Average number of times a night that a cloud map is
+                  missing one camera: the tiles only that camera sees are
+                  still visible but have no extinction. Defaults to 2.
+                type: number
+                minimum: 0
+              dropout_fraction:
+                description: Fraction of cloud maps never published. Defaults to 0.
+                type: number
+                minimum: 0
+                maximum: 1
+              late_fraction:
+                description: Fraction of cloud maps published late. Defaults to 0.
+                type: number
+                minimum: 0
+                maximum: 1
+              late_seconds:
+                description: How late those maps are, in seconds. Defaults to 0.
+                type: number
+                minimum: 0
+              stale_fraction:
+                description: >-
+                  Fraction of cloud maps whose timestamps are too old.
+                  Defaults to 0.
+                type: number
+                minimum: 0
+                maximum: 1
+              stale_seconds:
+                description: How old those timestamps are, in seconds. Defaults to 0.
+                type: number
+                minimum: 0
+              nan_fraction:
+                description: Fraction of cloud maps that are all NaN. Defaults to 0.
+                type: number
+                minimum: 0
+                maximum: 1
     if:
       required: [simulated_data_products]
       properties:
         simulated_data_products:
-          const: files
+          const: replay
     then:
-      required: [cloudmaps_dir, cloudmaps]
+      required: [cloudmaps_dir]
       properties:
         cloudmaps_dir:
           minLength: 1
-        cloudmaps:
-          minItems: 1
     required:
       - host
       - port

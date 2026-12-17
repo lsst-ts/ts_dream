@@ -52,9 +52,12 @@ __all__ = [
     "FRAME_PERIOD",
     "Announcement",
     "announcements",
+    "cloud_filenames",
     "day_obs",
     "frame_at",
     "frame_starts",
+    "is_night",
+    "night_science_frames",
 ]
 
 import math
@@ -97,6 +100,8 @@ RAW_LATENCY = 3.0  # seconds from frame end to announcement
 
 # Look back far enough to see the start of the dusk sequence.
 LOOKBACK = timedelta(minutes=40)
+# Look back, and ahead, far enough to see the start, and end, of the night.
+NIGHT_LOOKBACK = timedelta(hours=16)
 
 SITE_LATITUDE = -30.2446  # deg
 SITE_LONGITUDE = -70.7494  # deg
@@ -393,11 +398,76 @@ def announcements(begin: datetime, end: datetime, roof_open: bool = True) -> lis
         time = block_end + timedelta(seconds=CLOUD_DEADLINE)
         if not begin < time <= end:
             continue
-        middle = start + (block_end - start) / 2
-        name = f"DREAM_clouds_{(middle + timedelta(microseconds=500000)).strftime('%Y-%m-%dT%H:%M:%S')}_sys"
         cloud_seqs = list(range(block, block + CLOUD_SEQS))
-        for suffix in CLOUD_SUFFIXES:
-            filename = f"{CLOUD_DIR}/{day_obs(start)}/{name}{suffix}"
+        for filename in cloud_filenames(start, block_end):
             announced.append(Announcement(time, "cloud", "sys", cloud_seqs, "B", filename, start, block_end))
 
     return sorted(announced, key=lambda a: a.time)
+
+
+def cloud_filenames(start: datetime, end: datetime) -> list[str]:
+    """Name the files of a cloud map.
+
+    Parameters
+    ----------
+    start, end : `datetime.datetime`
+        UTC start and end of the block of frames the map combines.
+
+    Returns
+    -------
+    filenames : `list` [`str`]
+        Path of each file on server B, one per suffix in `CLOUD_SUFFIXES`.
+        The name gives the middle of the block, to the nearest second.
+    """
+    middle = start + (end - start) / 2
+    name = f"DREAM_clouds_{(middle + timedelta(microseconds=500000)).strftime('%Y-%m-%dT%H:%M:%S')}_sys"
+    return [f"{CLOUD_DIR}/{day_obs(start)}/{name}{suffix}" for suffix in CLOUD_SUFFIXES]
+
+
+def night_science_frames(time: datetime, roof_open: bool = True) -> range | None:
+    """Find the science frames of the most recent night.
+
+    Parameters
+    ----------
+    time : `datetime.datetime`
+        A UTC time.
+    roof_open : `bool`
+        Whether the dome opens at night. Defaults to `True`.
+
+    Returns
+    -------
+    frames : `range` | `None`
+        The science frames of the night in progress at ``time``, or of the
+        last night to end within `NIGHT_LOOKBACK` of it. `None` if there is
+        no such night.
+    """
+    now = frame_at(time)
+    seqs = np.arange(frame_at(time - NIGHT_LOOKBACK), frame_at(time + NIGHT_LOOKBACK))
+    alt = sun_altitudes(frame_starts(seqs))
+    types = frame_types(seqs, alt, roof_open)
+    science = {seq for seq, frame_type in types.items() if frame_type == "science"}
+    started = [seq for seq in science if seq <= now]
+    if not started:
+        return None
+    first = last = max(started)
+    while first - 1 in science:
+        first -= 1
+    while last + 1 in science:
+        last += 1
+    return range(first, last + 1)
+
+
+def is_night(time: datetime) -> bool:
+    """Decide whether DREAM's dome can be open at a time.
+
+    Parameters
+    ----------
+    time : `datetime.datetime`
+        A UTC time.
+
+    Returns
+    -------
+    night : `bool`
+        Whether the sun is below `SUN_DOME`.
+    """
+    return bool(sun_altitudes([time])[0] < SUN_DOME)

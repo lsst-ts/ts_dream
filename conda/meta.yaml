@@ -40,3 +40,4 @@ requirements:
     - ts-salobj
     - ts-tcpip
     - h5py
+    - healpy

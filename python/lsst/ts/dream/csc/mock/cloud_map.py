@@ -41,13 +41,15 @@ NSIGMA = 2
 NOBS = 100  # stars per HEALPix tile
 
 
-def make_cloud_map(lstmin: int, middle: datetime, delay: float, value: float) -> tuple[bytes, bytes]:
+def make_cloud_map(
+    lstmin: int, middle: datetime, delay: float, clouds: np.ndarray, visible: np.ndarray
+) -> tuple[bytes, bytes]:
     """Make a cloud map with the same layout as DREAM's.
 
     The layout is that of the files DREAM published on 2026-12-15: a
     HEALPix map of the extinction in every tile, as an HDF5 file and as a
-    gzipped FITS binary table. The extinction is ``value`` everywhere, with
-    no uncertainty, and every tile is visible.
+    gzipped FITS binary table. Tiles with an extinction have `NOBS` stars and
+    no uncertainty; the others have no stars and an uncertainty of NaN.
 
     Parameters
     ----------
@@ -57,8 +59,10 @@ def make_cloud_map(lstmin: int, middle: datetime, delay: float, value: float) ->
         UTC mid-exposure time of the block.
     delay : `float`
         Seconds from ``middle`` until the map was made.
-    value : `float`
-        Extinction in every tile, in magnitudes.
+    clouds : `numpy.ndarray`
+        Extinction in each tile of a NEST-ordered map, in magnitudes, or NaN.
+    visible : `numpy.ndarray`
+        Whether each tile is visible.
 
     Returns
     -------
@@ -69,21 +73,29 @@ def make_cloud_map(lstmin: int, middle: datetime, delay: float, value: float) ->
     """
     jd = float(Time(middle).jd)
     lstmax = lstmin + CLOUD_BLOCK - 1
+    clouds = np.asarray(clouds, dtype=np.float32)
+    measured = np.isfinite(clouds)
+    nobs = np.where(measured, NOBS, 0).astype(np.int32)
+    sigma = np.where(measured, 0, np.nan).astype(np.float32)
     columns = {
-        "nobs": np.full(NPIX, NOBS, dtype=np.int32),
-        "clouds": np.full(NPIX, value, dtype=np.float32),
-        "sigma": np.zeros(NPIX, dtype=np.float32),
-        "mask_visible": np.ones(NPIX, dtype=bool),
+        "nobs": nobs,
+        "clouds": clouds,
+        "sigma": sigma,
+        "mask_visible": np.asarray(visible, dtype=bool),
         "flags": np.zeros(NPIX, dtype=np.int16),
-        "nobs_cleaned": np.full(NPIX, NOBS, dtype=np.int32),
-        "clouds_cleaned": np.full(NPIX, value, dtype=np.float32),
-        "sigma_cleaned": np.zeros(NPIX, dtype=np.float32),
+        "nobs_cleaned": nobs,
+        "clouds_cleaned": clouds,
+        "sigma_cleaned": sigma,
     }
+    if measured.any():
+        cloudsmin, cloudsmax = np.float32(clouds[measured].min()), np.float32(clouds[measured].max())
+    else:
+        cloudsmin = cloudsmax = np.float32(np.nan)
     summary = {
         "NEPOCHS": CLOUD_BLOCK,
         "NFILES": NFILES,
         "COMBINE": "weighted",
-        "NOBSMAX": np.int32(NOBS),
+        "NOBSMAX": np.int32(nobs.max()),
         "SIGMAMIN": np.float32(0),
         "SIGMAMAX": np.float32(0),
         "CALTYPE": "sys",
@@ -96,26 +108,39 @@ def make_cloud_map(lstmin: int, middle: datetime, delay: float, value: float) ->
         "LSTMAX": lstmax,
         "LSTLEN": CLOUD_BLOCK,
     }
-    return _make_hdf5(columns, summary, jd, value), _make_fits_gz(columns, summary, jd, value, middle, delay)
+    return (
+        hdf5_bytes(columns, summary, jd, cloudsmin, cloudsmax),
+        fits_gz_bytes(columns, summary, jd, cloudsmin, cloudsmax, middle, delay),
+    )
 
 
-def _make_hdf5(columns: dict[str, np.ndarray], summary: dict, jd: float, value: float) -> bytes:
+def hdf5_bytes(
+    columns: dict[str, np.ndarray], summary: dict, jd: float, cloudsmin: np.float32, cloudsmax: np.float32
+) -> bytes:
+    """Write a cloud map as an HDF5 file."""
     buffer = io.BytesIO()
     with h5py.File(buffer, "w", track_order=False) as f:
         for name in sorted(columns):
             f.create_dataset(name, data=columns[name], compression="gzip", track_times=False)
         f.attrs["GRID"] = "healpix"
         f.attrs["jd"] = jd
-        f.attrs["CLOUDSMIN"] = np.float32(value)
-        f.attrs["CLOUDSMAX"] = np.float32(value)
+        f.attrs["CLOUDSMIN"] = cloudsmin
+        f.attrs["CLOUDSMAX"] = cloudsmax
         for key, val in summary.items():
             f.attrs[key] = val
     return buffer.getvalue()
 
 
-def _make_fits_gz(
-    columns: dict[str, np.ndarray], summary: dict, jd: float, value: float, middle: datetime, delay: float
+def fits_gz_bytes(
+    columns: dict[str, np.ndarray],
+    summary: dict,
+    jd: float,
+    cloudsmin: np.float32,
+    cloudsmax: np.float32,
+    middle: datetime,
+    delay: float,
 ) -> bytes:
+    """Write a cloud map as a gzipped FITS file."""
     units = {"clouds": "mag", "sigma": "mag", "clouds_cleaned": "mag", "sigma_cleaned": "mag"}
     formats = {
         np.dtype(np.int32): "J",
@@ -138,8 +163,9 @@ def _make_fits_gz(
     header["NFILES"] = (summary["NFILES"], "total number of cloud files combined")
     header["COMBINE"] = (summary["COMBINE"], "combination method applied")
     header["NOBSMAX"] = (int(summary["NOBSMAX"]), "maximum nobs value")
-    header["CLOUDMIN"] = (value, "[mag] minimum value")
-    header["CLOUDMAX"] = (value, "[mag] maximum value")
+    # FITS headers cannot hold NaN, so an all-NaN map leaves these undefined.
+    header["CLOUDMIN"] = (None if np.isnan(cloudsmin) else float(cloudsmin), "[mag] minimum value")
+    header["CLOUDMAX"] = (None if np.isnan(cloudsmax) else float(cloudsmax), "[mag] maximum value")
     header["SIGMAMIN"] = (0.0, "[mag] minimum value of sigma")
     header["SIGMAMAX"] = (0.0, "[mag] maximum value of sigma")
     header["CALTYPE"] = (summary["CALTYPE"], "type of calibration: zps or sys")

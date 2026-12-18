@@ -33,6 +33,8 @@ from astropy.time import Time
 
 from .schedule import CAMERAS, CLOUD_BLOCK
 
+# --- Data for the cloud map metadata:
+
 # DREAM's HEALPix grid: at level 5, each of the 12 base tiles is split into
 # 32 x 32 tiles, for 12288 tiles about 1.8 deg across.
 LEVEL = 5

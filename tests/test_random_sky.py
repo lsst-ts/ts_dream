@@ -142,28 +142,22 @@ class CloudFieldTestCase(unittest.TestCase):
 
 
 class SkyMapTestCase(unittest.TestCase):
-    def local(self, time: datetime) -> tuple[np.ndarray, np.ndarray]:
+    def horizontal(self, time: datetime) -> tuple[np.ndarray, np.ndarray]:
         """Altitude and azimuth of each output tile, independently of
-        random_sky."""
+        random_sky, to within the 0.15 deg that precession and nutation have
+        moved the pole since J2000."""
         ra, dec = np.radians(hp.pix2ang(NSIDE, np.arange(NPIX), nest=True, lonlat=True))
         era = erfa.era00(*erfa.dtf2d("UTC", *time.timetuple()[:5], time.second + time.microsecond / 1e6))
         hour_angle = era + np.radians(random_sky.SITE_LONGITUDE) - ra
-        latitude = np.radians(random_sky.SITE_LATITUDE)
-        altitude = np.arcsin(
-            np.sin(dec) * np.sin(latitude) + np.cos(dec) * np.cos(latitude) * np.cos(hour_angle)
-        )
-        azimuth = np.arctan2(
-            -np.cos(dec) * np.sin(hour_angle),
-            np.sin(dec) * np.cos(latitude) - np.cos(dec) * np.sin(latitude) * np.cos(hour_angle),
-        )
-        return np.degrees(altitude), np.degrees(azimuth) % 360
+        azimuth, altitude = erfa.hd2ae(hour_angle, dec, np.radians(random_sky.SITE_LATITUDE))
+        return np.degrees(altitude), np.degrees(azimuth)
 
     def altitudes(self, time: datetime) -> np.ndarray:
-        return self.local(time)[0]
+        return self.horizontal(time)[0]
 
     def tile_at(self, time: datetime, altitude: float, azimuth: float) -> int:
-        """Find the tile nearest to a direction in the local sky."""
-        alt, az = np.radians(self.local(time))
+        """Find the tile nearest to a direction in the sky."""
+        alt, az = np.radians(self.horizontal(time))
         target_alt, target_az = np.radians(altitude), np.radians(azimuth)
         cos_distance = np.sin(alt) * np.sin(target_alt) + np.cos(alt) * np.cos(target_alt) * np.cos(
             az - target_az
@@ -193,7 +187,7 @@ class SkyMapTestCase(unittest.TestCase):
         for hour in (2, 8):
             time = datetime(2026, 12, 15, hour, 0, tzinfo=timezone.utc)
             visible = random_sky.visible_tiles(time)
-            alt, az = self.local(time)
+            alt, az = self.horizontal(time)
             directions.append((np.histogram(az[visible], bins=12, range=(0, 360))[0], alt[visible].min()))
         np.testing.assert_allclose(directions[0][0], directions[1][0], rtol=0.1)
 
@@ -232,7 +226,7 @@ class SkyMapTestCase(unittest.TestCase):
         np.testing.assert_array_equal(dropped_visible, visible)
         lost = visible & np.isnan(dropped)
         self.assertAlmostEqual(lost.sum(), 680, delta=40)
-        _, azimuth = self.local(time)
+        _, azimuth = self.horizontal(time)
         self.assertTrue(((azimuth[lost] > 200) & (azimuth[lost] < 340)).all())
         np.testing.assert_array_equal(dropped[~lost], clouds[~lost])
 

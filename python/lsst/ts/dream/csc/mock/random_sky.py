@@ -77,214 +77,214 @@ NSIDE = 64  # resolution of the simulated field
 # astromasterCP?.npy files in DREAM.
 CAMERA_OUTLINES: dict[str, tuple[tuple[float, float], ...]] = {
     "N": (
-        (53.36, 290.93),
-        (57.41, 294.46),
-        (61.76, 299.57),
-        (66.20, 307.12),
-        (70.37, 318.57),
-        (73.59, 335.84),
-        (74.90, 358.90),
-        (73.73, 22.21),
-        (70.58, 39.90),
-        (66.42, 51.69),
-        (61.94, 59.46),
-        (57.53, 64.71),
-        (53.40, 68.32),
-        (49.87, 62.41),
-        (45.87, 57.00),
-        (41.49, 52.14),
-        (36.84, 47.82),
-        (32.07, 44.01),
-        (27.31, 40.65),
-        (22.68, 37.68),
-        (18.28, 35.03),
-        (19.18, 30.28),
-        (20.10, 24.94),
-        (20.95, 19.07),
-        (21.64, 12.75),
-        (22.09, 6.11),
-        (22.25, 359.30),
-        (22.11, 352.51),
-        (21.69, 345.90),
-        (21.04, 339.63),
-        (20.23, 333.82),
-        (19.36, 328.56),
-        (18.50, 323.88),
-        (22.85, 321.23),
-        (27.44, 318.27),
-        (32.16, 314.93),
-        (36.89, 311.16),
-        (41.49, 306.89),
-        (45.84, 302.09),
-        (49.83, 296.75),
+        (53.44, 290.79),
+        (57.49, 294.33),
+        (61.85, 299.45),
+        (66.29, 307.02),
+        (70.45, 318.52),
+        (73.66, 335.88),
+        (74.95, 359.04),
+        (73.74, 22.37),
+        (70.57, 40.02),
+        (66.40, 51.75),
+        (61.91, 59.48),
+        (57.49, 64.70),
+        (53.35, 68.30),
+        (49.84, 62.38),
+        (45.84, 56.96),
+        (41.46, 52.09),
+        (36.82, 47.77),
+        (32.06, 43.95),
+        (27.30, 40.58),
+        (22.68, 37.60),
+        (18.29, 34.94),
+        (19.19, 30.19),
+        (20.12, 24.85),
+        (20.98, 18.99),
+        (21.67, 12.67),
+        (22.13, 6.03),
+        (22.30, 359.22),
+        (22.17, 352.42),
+        (21.75, 345.80),
+        (21.11, 339.53),
+        (20.31, 333.73),
+        (19.44, 328.46),
+        (18.58, 323.77),
+        (22.93, 321.12),
+        (27.52, 318.16),
+        (32.24, 314.83),
+        (36.97, 311.05),
+        (41.57, 306.78),
+        (45.93, 301.97),
+        (49.91, 296.62),
     ),
     "E": (
-        (53.97, 21.27),
-        (58.12, 24.93),
-        (62.55, 30.23),
-        (67.03, 38.11),
-        (71.19, 50.16),
-        (74.29, 68.43),
-        (75.36, 92.48),
-        (73.88, 115.83),
-        (70.52, 132.90),
-        (66.28, 144.07),
-        (61.80, 151.37),
-        (57.43, 156.31),
-        (53.35, 159.73),
-        (49.89, 153.88),
-        (45.95, 148.52),
-        (41.64, 143.69),
-        (37.06, 139.39),
-        (32.35, 135.57),
-        (27.63, 132.19),
-        (23.03, 129.19),
-        (18.65, 126.51),
-        (19.55, 121.83),
-        (20.47, 116.55),
-        (21.33, 110.73),
-        (22.04, 104.43),
-        (22.51, 97.78),
-        (22.69, 90.93),
-        (22.55, 84.06),
-        (22.12, 77.36),
-        (21.44, 70.98),
-        (20.58, 65.05),
-        (19.64, 59.65),
-        (18.70, 54.85),
-        (23.15, 52.19),
-        (27.84, 49.21),
-        (32.65, 45.83),
-        (37.45, 42.00),
-        (42.10, 37.66),
-        (46.48, 32.76),
-        (50.47, 27.28),
+        (53.99, 21.26),
+        (58.14, 24.94),
+        (62.55, 30.27),
+        (67.03, 38.18),
+        (71.16, 50.28),
+        (74.25, 68.55),
+        (75.29, 92.53),
+        (73.80, 115.75),
+        (70.45, 132.75),
+        (66.21, 143.88),
+        (61.73, 151.19),
+        (57.36, 156.13),
+        (53.29, 159.54),
+        (49.82, 153.72),
+        (45.88, 148.37),
+        (41.57, 143.55),
+        (36.99, 139.25),
+        (32.28, 135.44),
+        (27.56, 132.07),
+        (22.95, 129.07),
+        (18.57, 126.39),
+        (19.47, 121.71),
+        (20.40, 116.44),
+        (21.26, 110.62),
+        (21.96, 104.33),
+        (22.44, 97.68),
+        (22.63, 90.83),
+        (22.50, 83.97),
+        (22.07, 77.27),
+        (21.39, 70.89),
+        (20.54, 64.96),
+        (19.61, 59.56),
+        (18.67, 54.76),
+        (23.13, 52.10),
+        (27.83, 49.13),
+        (32.64, 45.77),
+        (37.44, 41.95),
+        (42.10, 37.62),
+        (46.48, 32.73),
+        (50.48, 27.27),
     ),
     "S": (
-        (53.32, 110.16),
-        (57.45, 113.52),
-        (61.89, 118.38),
-        (66.45, 125.60),
-        (70.77, 136.70),
-        (74.21, 153.88),
-        (75.76, 177.71),
-        (74.70, 202.33),
-        (71.57, 220.84),
-        (67.40, 232.89),
-        (62.93, 240.67),
-        (58.53, 245.88),
-        (54.40, 249.47),
-        (50.92, 243.48),
-        (46.96, 238.01),
-        (42.61, 233.11),
-        (37.97, 228.78),
-        (33.19, 224.96),
-        (28.39, 221.59),
-        (23.71, 218.61),
-        (19.24, 215.96),
-        (20.15, 211.17),
-        (21.06, 205.79),
-        (21.88, 199.86),
-        (22.53, 193.46),
-        (22.92, 186.72),
-        (23.01, 179.80),
-        (22.78, 172.89),
-        (22.24, 166.18),
-        (21.47, 159.82),
-        (20.53, 153.93),
-        (19.54, 148.60),
-        (18.57, 143.88),
-        (22.99, 141.15),
-        (27.62, 138.10),
-        (32.37, 134.66),
-        (37.09, 130.77),
-        (41.67, 126.39),
-        (45.97, 121.49),
-        (49.88, 116.05),
+        (53.24, 110.07),
+        (57.37, 113.42),
+        (61.81, 118.28),
+        (66.37, 125.48),
+        (70.70, 136.53),
+        (74.14, 153.62),
+        (75.71, 177.33),
+        (74.69, 201.92),
+        (71.58, 220.48),
+        (67.43, 232.59),
+        (62.97, 240.42),
+        (58.57, 245.65),
+        (54.45, 249.26),
+        (50.97, 243.28),
+        (47.00, 237.82),
+        (42.64, 232.93),
+        (38.00, 228.60),
+        (33.21, 224.79),
+        (28.41, 221.43),
+        (23.72, 218.46),
+        (19.25, 215.81),
+        (20.15, 211.02),
+        (21.05, 205.64),
+        (21.87, 199.71),
+        (22.51, 193.32),
+        (22.89, 186.58),
+        (22.97, 179.66),
+        (22.73, 172.75),
+        (22.19, 166.04),
+        (21.41, 159.68),
+        (20.47, 153.80),
+        (19.47, 148.48),
+        (18.50, 143.75),
+        (22.92, 141.03),
+        (27.55, 137.97),
+        (32.29, 134.53),
+        (37.02, 130.65),
+        (41.59, 126.28),
+        (45.89, 121.37),
+        (49.80, 115.95),
     ),
     "W": (
-        (53.51, 200.79),
-        (57.59, 204.40),
-        (61.96, 209.60),
-        (66.41, 217.29),
-        (70.55, 228.99),
-        (73.71, 246.61),
-        (74.91, 269.91),
-        (73.60, 293.07),
-        (70.37, 310.44),
-        (66.17, 321.98),
-        (61.68, 329.59),
-        (57.27, 334.76),
-        (53.13, 338.37),
-        (49.62, 332.43),
-        (45.64, 327.00),
-        (41.29, 322.13),
-        (36.67, 317.81),
-        (31.93, 313.99),
-        (27.19, 310.61),
-        (22.59, 307.62),
-        (18.24, 304.95),
-        (19.14, 300.23),
-        (20.06, 294.92),
-        (20.91, 289.08),
-        (21.60, 282.79),
-        (22.06, 276.17),
-        (22.24, 269.38),
-        (22.11, 262.59),
-        (21.71, 255.98),
-        (21.07, 249.70),
-        (20.27, 243.88),
-        (19.40, 238.59),
-        (18.55, 233.90),
-        (22.92, 231.28),
-        (27.52, 228.32),
-        (32.25, 224.97),
-        (36.99, 221.19),
-        (41.61, 216.90),
-        (45.98, 212.07),
-        (49.98, 206.68),
+        (53.50, 200.57),
+        (57.58, 204.15),
+        (61.96, 209.33),
+        (66.42, 216.99),
+        (70.58, 228.66),
+        (73.76, 246.26),
+        (74.97, 269.63),
+        (73.68, 292.90),
+        (70.45, 310.35),
+        (66.25, 321.92),
+        (61.76, 329.55),
+        (57.34, 334.72),
+        (53.20, 338.32),
+        (49.70, 332.37),
+        (45.72, 326.92),
+        (41.37, 322.04),
+        (36.75, 317.71),
+        (32.01, 313.89),
+        (27.28, 310.50),
+        (22.68, 307.50),
+        (18.33, 304.84),
+        (19.22, 300.11),
+        (20.14, 294.80),
+        (20.99, 288.96),
+        (21.69, 282.67),
+        (22.14, 276.04),
+        (22.31, 269.25),
+        (22.18, 262.46),
+        (21.76, 255.84),
+        (21.12, 249.56),
+        (20.32, 243.74),
+        (19.44, 238.45),
+        (18.58, 233.76),
+        (22.95, 231.13),
+        (27.55, 228.16),
+        (32.27, 224.81),
+        (37.01, 221.01),
+        (41.62, 216.72),
+        (45.99, 211.87),
+        (49.97, 206.47),
     ),
     "C": (
-        (50.13, 329.13),
-        (53.63, 324.37),
-        (57.31, 318.17),
-        (60.94, 309.93),
-        (64.13, 299.02),
-        (66.38, 285.13),
-        (67.18, 269.09),
-        (66.31, 253.08),
-        (64.01, 239.29),
-        (60.79, 228.47),
-        (57.14, 220.30),
-        (53.43, 214.15),
-        (49.91, 209.44),
-        (51.50, 201.82),
-        (52.66, 193.26),
-        (53.20, 184.02),
-        (53.01, 174.53),
-        (52.09, 165.29),
-        (50.53, 156.74),
-        (48.50, 149.13),
-        (46.20, 142.54),
-        (49.20, 137.45),
-        (52.30, 131.09),
-        (55.27, 123.17),
-        (57.79, 113.47),
-        (59.51, 102.07),
-        (60.15, 89.56),
-        (59.57, 77.03),
-        (57.88, 65.58),
-        (55.39, 55.82),
-        (52.45, 47.85),
-        (49.37, 41.46),
-        (46.39, 36.34),
-        (48.71, 29.72),
-        (50.74, 22.08),
-        (52.31, 13.50),
-        (53.24, 4.22),
-        (53.43, 354.68),
-        (52.88, 345.40),
-        (51.73, 336.80),
+        (50.21, 329.06),
+        (53.71, 324.30),
+        (57.40, 318.08),
+        (61.02, 309.83),
+        (64.21, 298.89),
+        (66.46, 284.96),
+        (67.25, 268.86),
+        (66.37, 252.83),
+        (64.05, 239.02),
+        (60.81, 228.21),
+        (57.15, 220.06),
+        (53.43, 213.92),
+        (49.90, 209.23),
+        (51.49, 201.60),
+        (52.63, 193.04),
+        (53.16, 183.81),
+        (52.97, 174.33),
+        (52.03, 165.11),
+        (50.47, 156.57),
+        (48.43, 148.98),
+        (46.12, 142.40),
+        (49.13, 137.32),
+        (52.23, 130.96),
+        (55.19, 123.06),
+        (57.71, 113.38),
+        (59.44, 102.01),
+        (60.09, 89.53),
+        (59.51, 77.02),
+        (57.84, 65.57),
+        (55.37, 55.81),
+        (52.44, 47.84),
+        (49.37, 41.44),
+        (46.39, 36.31),
+        (48.71, 29.70),
+        (50.76, 22.06),
+        (52.34, 13.48),
+        (53.28, 4.20),
+        (53.48, 354.66),
+        (52.95, 345.36),
+        (51.80, 336.74),
     ),
 }
 
@@ -529,39 +529,57 @@ class CloudField:
         )
 
 
-def local_directions(vectors: np.ndarray, time: datetime) -> np.ndarray:
-    """Turn equatorial directions into local ones.
+def horizontal_directions(vectors: np.ndarray, time: datetime) -> np.ndarray:
+    """Turn equatorial directions into horizontal ones at DREAM's site.
 
-    The hour angle comes from the Earth rotation angle, which is close
-    enough to sidereal time for tiles 1.8 deg across and needs no data from
-    off the mountain.
+    A horizontal direction is a unit vector whose components point to local
+    east, local north and the zenith: altitude and azimuth in vector form.
+
+    This is erfa's transformation from ICRS to observed coordinates, with
+    precession, nutation and aberration but without refraction. It needs no
+    data from off the mountain: UT1 is taken to be UTC, and polar motion to
+    be zero, which moves directions by less than 0.01 deg.
 
     Parameters
     ----------
     vectors : `numpy.ndarray`
-        Unit vectors in equatorial coordinates, shape (..., 3).
+        Unit vectors in ICRS coordinates, shape (..., 3).
     time : `datetime.datetime`
         A UTC time.
 
     Returns
     -------
-    local : `numpy.ndarray`
+    horizontal : `numpy.ndarray`
         Unit vectors toward local east, north and the zenith, shape (..., 3).
     """
-    ra = np.arctan2(vectors[..., 1], vectors[..., 0])
-    dec = np.arcsin(np.clip(vectors[..., 2], -1, 1))
     utc_time = Time(time, scale="utc")
-    era = erfa.era00(utc_time.jd1, utc_time.jd2)
-    hour_angle = era + np.radians(SITE_LONGITUDE) - ra
-    latitude = np.radians(SITE_LATITUDE)
-    east = -np.cos(dec) * np.sin(hour_angle)
-    north = np.sin(dec) * np.cos(latitude) - np.cos(dec) * np.cos(hour_angle) * np.sin(latitude)
-    up = np.sin(dec) * np.sin(latitude) + np.cos(dec) * np.cos(hour_angle) * np.cos(latitude)
-    return np.stack([east, north, up], axis=-1)
+    # dut1, height, polar motion x and y, then zero pressure, temperature and
+    # humidity for no refraction, and a wavelength in microns that refraction
+    # would use. The site's height moves directions by well under an
+    # arcsecond.
+    astrom, _ = erfa.apco13(
+        utc_time.jd1,
+        utc_time.jd2,
+        0.0,
+        np.radians(SITE_LONGITUDE),
+        np.radians(SITE_LATITUDE),
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.55,
+    )
+    right_ascension, declination = erfa.c2s(vectors)
+    cirs = erfa.atciqz(right_ascension, declination, astrom)
+    azimuth, zenith_distance, *_ = erfa.atioq(*cirs, astrom)
+    # Spherical angles measured from east toward north, as in erfa.s2c.
+    return erfa.s2c(np.pi / 2 - azimuth, np.pi / 2 - zenith_distance)
 
 
-def in_camera_frame(local: np.ndarray, outline: tuple[tuple[float, float], ...]) -> np.ndarray:
-    """Find which local directions a camera sees.
+def in_camera_frame(horizontal: np.ndarray, outline: tuple[tuple[float, float], ...]) -> np.ndarray:
+    """Find which horizontal directions a camera sees.
 
     The camera's outline and the directions are projected onto the plane
     tangent to the sky at the middle of its frame, where the frame's edges
@@ -569,7 +587,7 @@ def in_camera_frame(local: np.ndarray, outline: tuple[tuple[float, float], ...])
 
     Parameters
     ----------
-    local : `numpy.ndarray`
+    horizontal : `numpy.ndarray`
         Unit vectors toward local east, north and the zenith, shape (n, 3).
     outline : `tuple` [`tuple` [`float`, `float`]]
         The camera's outline, from `CAMERA_OUTLINES`.
@@ -592,9 +610,9 @@ def in_camera_frame(local: np.ndarray, outline: tuple[tuple[float, float], ...])
         depth = vectors @ middle
         return np.stack([vectors @ across / depth, vectors @ up / depth], axis=-1)
 
-    seen = np.zeros(len(local), dtype=bool)
-    in_front = local @ middle > 0
-    x, y = project(local[in_front]).T
+    seen = np.zeros(len(horizontal), dtype=bool)
+    in_front = horizontal @ middle > 0
+    x, y = project(horizontal[in_front]).T
     seen[in_front] = shapely.contains_xy(shapely.Polygon(project(corners)), x, y)
     return seen
 
@@ -617,9 +635,9 @@ def tile_points_seen(time: datetime) -> dict[str, np.ndarray]:
     centers = np.array(hp.pix2vec(MAP_NSIDE, tiles, nest=True)).T
     corners = hp.boundaries(MAP_NSIDE, tiles, step=1, nest=True).transpose(0, 2, 1)
     points = np.concatenate([centers[:, np.newaxis, :], corners], axis=1)
-    local = local_directions(points, time).reshape(-1, 3)
+    horizontal = horizontal_directions(points, time).reshape(-1, 3)
     return {
-        camera: in_camera_frame(local, outline).reshape(NPIX, -1)
+        camera: in_camera_frame(horizontal, outline).reshape(NPIX, -1)
         for camera, outline in CAMERA_OUTLINES.items()
     }
 
@@ -682,7 +700,7 @@ def sky_map(
     measured = visible & seen_by(seen, [camera for camera in CAMERA_OUTLINES if camera not in dropped])
 
     centers = np.array(hp.pix2vec(MAP_NSIDE, np.arange(NPIX), nest=True)).T
-    east, north, up = local_directions(centers, time).T
+    east, north, up = horizontal_directions(centers, time).T
     longitude = np.degrees(np.arctan2(east, up))
     latitude = np.degrees(np.arcsin(np.clip(north, -1, 1)))
     clouds = np.full(NPIX, np.nan, dtype=np.float32)

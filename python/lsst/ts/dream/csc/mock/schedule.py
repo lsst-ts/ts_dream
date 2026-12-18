@@ -21,7 +21,7 @@
 
 """Timing of the data products that DREAM publishes.
 
-The schedule follows real DREAM logs from 2026-12-14 to 2026-12-16:
+The schedule is based on real DREAM logs from 2026-12-14 to 2026-12-16:
 
 * ``seq`` is a frame counter that advances every 6.4 sidereal seconds
   (`FRAME_PERIOD` of wall-clock time), whether or not DREAM is observing.

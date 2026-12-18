@@ -67,6 +67,7 @@ from datetime import datetime, timedelta, timezone
 
 import erfa
 import numpy as np
+from astropy.time import Time
 
 # Frame counter anchor: seq 68987760 started at this UTC time.
 ANCHOR_SEQ = 68987760
@@ -105,10 +106,6 @@ NIGHT_LOOKBACK = timedelta(hours=16)
 
 SITE_LATITUDE = -30.2446  # deg
 SITE_LONGITUDE = -70.7494  # deg
-
-UNIX_EPOCH_JD = 2440587.5
-TT_MINUS_UTC = 69.184  # seconds: TAI-UTC of 37 s plus TT-TAI of 32.184 s
-J2000_JD = 2451545.0
 
 
 @dataclass(frozen=True)
@@ -167,7 +164,7 @@ def frame_starts(seqs: Sequence[int] | np.ndarray) -> list[datetime]:
     """
     offsets = (np.asarray(seqs) - ANCHOR_SEQ) * FRAME_PERIOD
     approx = np.datetime64(ANCHOR_TIME.replace(tzinfo=None)) + (offsets * 1e6).astype("timedelta64[us]")
-    lst = apparent_sidereal_time(approx.astype("datetime64[us]").astype(np.int64) / 1e6, REFERENCE_LONGITUDE)
+    lst = apparent_sidereal_time(Time(approx, scale="utc"), REFERENCE_LONGITUDE)
     fraction = (lst * 3600 / CADENCE) % 1
     correction = np.where(fraction < 0.5, fraction, fraction - 1) * FRAME_PERIOD
     exact = approx - (correction * 1e6).astype("timedelta64[us]")
@@ -209,7 +206,7 @@ def day_obs(time: datetime) -> str:
     return (time - timedelta(hours=12)).strftime("%Y%m%d")
 
 
-def apparent_sidereal_time(unix_times: np.ndarray, longitude: float) -> np.ndarray:
+def apparent_sidereal_time(times: Time, longitude: float) -> np.ndarray:
     """Compute the apparent local sidereal time.
 
     UT1 is taken to be UTC. They differ by less than a second, which moves
@@ -217,8 +214,8 @@ def apparent_sidereal_time(unix_times: np.ndarray, longitude: float) -> np.ndarr
 
     Parameters
     ----------
-    unix_times : `numpy.ndarray`
-        UTC times, as seconds since the Unix epoch.
+    times : `astropy.time.Time`
+        The times.
     longitude : `float`
         East longitude, in degrees.
 
@@ -227,8 +224,7 @@ def apparent_sidereal_time(unix_times: np.ndarray, longitude: float) -> np.ndarr
     lst : `numpy.ndarray`
         Apparent local sidereal time, in hours, from 0 to 24.
     """
-    days = np.asarray(unix_times) / 86400
-    gast = erfa.gst06a(UNIX_EPOCH_JD, days, UNIX_EPOCH_JD, days + TT_MINUS_UTC / 86400)
+    gast = erfa.gst06a(times.utc.jd1, times.utc.jd2, times.tt.jd1, times.tt.jd2)
     return (np.degrees(gast) + longitude) / 15 % 24
 
 
@@ -248,8 +244,8 @@ def sun_altitudes(times: list[datetime]) -> np.ndarray:
     altitudes : `numpy.ndarray`
         Altitude of the sun's center at each time, in degrees.
     """
-    unix_times = np.array([time.timestamp() for time in times])
-    n = unix_times / 86400 + UNIX_EPOCH_JD - J2000_JD
+    utc_times = Time(times, scale="utc")
+    n = utc_times.jd1 - erfa.DJ00 + utc_times.jd2
     mean_longitude = np.radians(280.460 + 0.9856474 * n)
     mean_anomaly = np.radians(357.528 + 0.9856003 * n)
     ecliptic_longitude = (
@@ -261,7 +257,7 @@ def sun_altitudes(times: list[datetime]) -> np.ndarray:
     right_ascension = np.arctan2(np.cos(obliquity) * np.sin(ecliptic_longitude), np.cos(ecliptic_longitude))
     declination = np.arcsin(np.sin(obliquity) * np.sin(ecliptic_longitude))
 
-    hour_angle = np.radians(apparent_sidereal_time(unix_times, SITE_LONGITUDE) * 15) - right_ascension
+    hour_angle = np.radians(apparent_sidereal_time(utc_times, SITE_LONGITUDE) * 15) - right_ascension
     latitude = np.radians(SITE_LATITUDE)
     return np.degrees(
         np.arcsin(

@@ -56,28 +56,30 @@ class FieldTestCase(unittest.TestCase):
 
 class ParametersTestCase(unittest.TestCase):
     def test_defaults(self) -> None:
-        self.assertEqual(random_sky.random_parameters({}), random_sky.DEFAULTS)
-        self.assertEqual(random_sky.random_parameters({"seed": 3})["coverage"], 0.3)
-        self.assertEqual(random_sky.DEFAULTS["camera_dropouts"], 2)
+        self.assertEqual(random_sky.sky_parameters({}), random_sky.SkyParameters())
+        # Settings that are not about the sky are ignored.
+        self.assertEqual(
+            random_sky.sky_parameters({"seed": 3, "camera_dropouts": 5}), random_sky.SkyParameters()
+        )
 
     def test_preset_and_override(self) -> None:
-        parameters = random_sky.random_parameters({"preset": "overcast", "coverage": 0.5})
-        self.assertEqual(parameters["coverage"], 0.5)
-        self.assertEqual(parameters["extinction_scale"], 1.5)
-        self.assertEqual(parameters["persistence"], 0.98)
+        parameters = random_sky.sky_parameters({"preset": "overcast", "coverage": 0.5})
+        self.assertEqual(parameters.coverage, 0.5)
+        self.assertEqual(parameters.extinction_scale, 1.5)
+        self.assertEqual(parameters.persistence, 0.98)
 
     def test_unknown_preset(self) -> None:
         with self.assertRaises(ValueError):
-            random_sky.random_parameters({"preset": "hail"})
+            random_sky.sky_parameters({"preset": "hail"})
 
     def test_coverage_ramp(self) -> None:
-        front = random_sky.random_parameters({"preset": "front"})
+        front = random_sky.PRESETS["front"]
         self.assertEqual(random_sky.coverage_at(front, 0), 0)
         self.assertAlmostEqual(random_sky.coverage_at(front, 1.5), 0.45)
         self.assertAlmostEqual(random_sky.coverage_at(front, 5), 0.9)
-        clearing = random_sky.random_parameters({"preset": "clearing"})
+        clearing = random_sky.PRESETS["clearing"]
         self.assertAlmostEqual(random_sky.coverage_at(clearing, 3), 0)
-        steady = random_sky.random_parameters({"coverage": 0.4})
+        steady = random_sky.SkyParameters(coverage=0.4)
         self.assertEqual(random_sky.coverage_at(steady, 2), 0.4)
 
 
@@ -85,7 +87,7 @@ class CloudFieldTestCase(unittest.TestCase):
     def test_wind_moves_clouds_downwind(self) -> None:
         # Wind from the west (270) carries clouds east, which is toward
         # positive longitude in the field's frame.
-        parameters = random_sky.random_parameters({"wind_speed": 10, "wind_direction": 270, "persistence": 1})
+        parameters = random_sky.SkyParameters(wind_speed=10, wind_direction=270, persistence=1)
         cloud_field = random_sky.CloudField(1234, parameters, 0)
         before = cloud_field.field.copy()
         cloud_field.step(5, 3600)
@@ -97,7 +99,7 @@ class CloudFieldTestCase(unittest.TestCase):
         self.assertLess(np.corrcoef(after.ravel(), upwind.ravel())[0, 1], 0.9)
 
     def test_north_wind_moves_clouds_south(self) -> None:
-        parameters = random_sky.random_parameters({"wind_speed": 10, "wind_direction": 0, "persistence": 1})
+        parameters = random_sky.SkyParameters(wind_speed=10, wind_direction=0, persistence=1)
         cloud_field = random_sky.CloudField(1234, parameters, 0)
         before = cloud_field.field.copy()
         cloud_field.step(5, 3600)
@@ -109,9 +111,7 @@ class CloudFieldTestCase(unittest.TestCase):
     def test_persistence_is_per_persistence_time(self) -> None:
         # Without wind, whatever the number of steps, the field keeps a
         # weight of persistence on itself after persistence_time.
-        parameters = random_sky.random_parameters(
-            {"wind_speed": 0, "persistence": 0.8, "persistence_time": 300}
-        )
+        parameters = random_sky.SkyParameters(wind_speed=0, persistence=0.8, persistence_time=300)
         for steps in (1, 3):
             with self.subTest(steps=steps):
                 cloud_field = random_sky.CloudField(1234, parameters, 0)
@@ -124,7 +124,7 @@ class CloudFieldTestCase(unittest.TestCase):
                 np.testing.assert_allclose(cloud_field.field, expected, atol=1e-6)
 
     def test_chain_is_reproducible(self) -> None:
-        parameters = random_sky.random_parameters({})
+        parameters = random_sky.SkyParameters()
         fields = []
         for _ in range(2):
             cloud_field = random_sky.CloudField(1234, parameters, 100)
@@ -134,7 +134,7 @@ class CloudFieldTestCase(unittest.TestCase):
         np.testing.assert_array_equal(*fields)
 
     def test_extinction_follows_ramp(self) -> None:
-        parameters = random_sky.random_parameters({"preset": "front"})
+        parameters = random_sky.PRESETS["front"]
         cloud_field = random_sky.CloudField(1234, parameters, 0)
         self.assertEqual((cloud_field.extinction() > 0).mean(), 0)
         cloud_field.step(5, 3 * 3600)
@@ -146,7 +146,7 @@ class SkyMapTestCase(unittest.TestCase):
         """Altitude and azimuth of each output tile, independently of
         random_sky."""
         ra, dec = np.radians(hp.pix2ang(NSIDE, np.arange(NPIX), nest=True, lonlat=True))
-        era = erfa.era00(2440587.5, time.timestamp() / 86400)
+        era = erfa.era00(*erfa.dtf2d("UTC", *time.timetuple()[:5], time.second + time.microsecond / 1e6))
         hour_angle = era + np.radians(random_sky.SITE_LONGITUDE) - ra
         latitude = np.radians(random_sky.SITE_LATITUDE)
         altitude = np.arcsin(
@@ -198,7 +198,7 @@ class SkyMapTestCase(unittest.TestCase):
         np.testing.assert_allclose(directions[0][0], directions[1][0], rtol=0.1)
 
     def test_sky_map(self) -> None:
-        parameters = random_sky.random_parameters({"coverage": 0.5})
+        parameters = random_sky.SkyParameters(coverage=0.5)
         cloud_field = random_sky.CloudField(1234, parameters, 0)
         clouds, visible = random_sky.sky_map(cloud_field.extinction(), TIME)
         self.assertEqual(clouds.dtype, np.float32)
@@ -221,7 +221,7 @@ class SkyMapTestCase(unittest.TestCase):
         self.assertGreater((clouds > 0.5).sum(), 10)
 
     def test_camera_dropout(self) -> None:
-        parameters = random_sky.random_parameters({"preset": "overcast"})
+        parameters = random_sky.PRESETS["overcast"]
         extinction = random_sky.CloudField(1234, parameters, 0).extinction()
         time = datetime(2026, 12, 15, 4, 0, tzinfo=timezone.utc)
         clouds, visible = random_sky.sky_map(extinction, time)
@@ -237,7 +237,7 @@ class SkyMapTestCase(unittest.TestCase):
         np.testing.assert_array_equal(dropped[~lost], clouds[~lost])
 
     def test_all_cameras_dropped(self) -> None:
-        extinction = random_sky.CloudField(1234, random_sky.random_parameters({}), 0).extinction()
+        extinction = random_sky.CloudField(1234, random_sky.SkyParameters(), 0).extinction()
         time = datetime(2026, 12, 15, 4, 0, tzinfo=timezone.utc)
         clouds, visible = random_sky.sky_map(
             extinction, time, dropped_cameras=set(random_sky.CAMERA_OUTLINES)

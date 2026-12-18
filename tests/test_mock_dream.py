@@ -28,11 +28,12 @@ import logging
 import random
 import unittest
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import httpx
 
 from lsst.ts import tcpip
-from lsst.ts.dream.csc.mock import MockDream, RandomProducts
+from lsst.ts.dream.csc.mock import MockDream, make_product_source
 
 logging.basicConfig(format="%(asctime)s:%(levelname)s:%(name)s:%(message)s", level=logging.DEBUG)
 
@@ -174,7 +175,11 @@ class MockDreamProductSourceTestCase(unittest.IsolatedAsyncioTestCase):
             host="127.0.0.1",
             port=0,
             send_products=False,
-            product_source=RandomProducts(seed=1),
+            product_source=make_product_source(
+                SimpleNamespace(
+                    simulated_data_products="random", simulation_mode_parameters=dict(random=dict(seed=1))
+                )
+            ),
             clock=lambda: self.now,
         )
         await self.srv.start_task

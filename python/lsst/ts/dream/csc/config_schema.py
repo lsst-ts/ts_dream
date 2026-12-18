@@ -173,9 +173,10 @@ CONFIG_SCHEMA = yaml.safe_load("""
             additionalProperties: false
             properties:
               seed:
-                description: Seed for the random sky. Defaults to 0.
+                description: Seed for the random sky.
                 type: integer
                 minimum: 0
+                default: 0
               preset:
                 description: >-
                   Named set of parameters. clear has coverage 0; scattered
@@ -245,39 +246,45 @@ CONFIG_SCHEMA = yaml.safe_load("""
                 description: >-
                   Average number of times a night that a cloud map is
                   missing one camera: the tiles only that camera sees are
-                  still visible but have no extinction. Defaults to 2.
+                  still visible but have no extinction.
                 type: number
                 minimum: 0
+                default: 2
               dropout_fraction:
-                description: Fraction of cloud maps never published. Defaults to 0.
+                description: Fraction of cloud maps never published.
                 type: number
                 minimum: 0
                 maximum: 1
+                default: 0
               late_fraction:
-                description: Fraction of cloud maps published late. Defaults to 0.
+                description: Fraction of cloud maps published late.
                 type: number
                 minimum: 0
                 maximum: 1
+                default: 0
               late_seconds:
-                description: How late those maps are, in seconds. Defaults to 0.
+                description: How late those maps are, in seconds.
                 type: number
                 minimum: 0
+                default: 0
               stale_fraction:
                 description: >-
                   Fraction of cloud maps whose timestamps are too old.
-                  Defaults to 0.
                 type: number
                 minimum: 0
                 maximum: 1
+                default: 0
               stale_seconds:
-                description: How old those timestamps are, in seconds. Defaults to 0.
+                description: How old those timestamps are, in seconds.
                 type: number
                 minimum: 0
+                default: 0
               nan_fraction:
-                description: Fraction of cloud maps that are all NaN. Defaults to 0.
+                description: Fraction of cloud maps that are all NaN.
                 type: number
                 minimum: 0
                 maximum: 1
+                default: 0
     if:
       required: [simulated_data_products]
       properties:

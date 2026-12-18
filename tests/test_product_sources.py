@@ -31,9 +31,11 @@ from typing import Any
 
 import h5py
 import numpy as np
+from astropy.time import Time
 
 from lsst.ts.dream.csc.mock import (
     DEFAULT_CADENCE,
+    FailureParameters,
     ProductSource,
     RandomProducts,
     ReplayProducts,
@@ -70,6 +72,27 @@ def poll_between(source: ProductSource, begin: str, end: str, step: float = 10) 
     return products
 
 
+def random_products(cadence: float | None = None, **settings: Any) -> RandomProducts:
+    """Make the source that a CSC configured with these ``random`` settings
+    makes, with the schema's defaults for the rest."""
+    simulation_mode_parameters: dict[str, Any] = dict(random=settings)
+    if cadence is not None:
+        simulation_mode_parameters["cadence"] = cadence
+    source = make_product_source(
+        SimpleNamespace(
+            simulated_data_products="random",
+            simulation_mode_parameters=simulation_mode_parameters,
+        )
+    )
+    assert isinstance(source, RandomProducts)
+    return source
+
+
+def map_middle(cloud_map: h5py.File) -> datetime:
+    """The middle of a cloud map's frames, from its Julian date."""
+    return Time(cloud_map.attrs["jd"], format="jd", scale="utc").to_datetime(timezone=timezone.utc)
+
+
 def cloud_maps(source: ProductSource, products: list[dict[str, Any]]) -> list[h5py.File]:
     """Open the HDF5 file of each cloud map."""
     return [
@@ -81,10 +104,10 @@ def cloud_maps(source: ProductSource, products: list[dict[str, Any]]) -> list[h5
 
 class RandomProductsTestCase(unittest.TestCase):
     def test_first_poll_is_empty(self) -> None:
-        self.assertEqual(RandomProducts(seed=3).poll(utc("2026-12-15T00:40:00")), [])
+        self.assertEqual(random_products(seed=3).poll(utc("2026-12-15T00:40:00")), [])
 
     def test_night_products(self) -> None:
-        source = RandomProducts(seed=3)
+        source = random_products(seed=3)
         products = poll_between(source, "2026-12-15T00:32:00", "2026-12-15T00:32:30", step=30)
         kinds = {(p["kind"], p["type"]) for p in products}
         self.assertEqual(kinds, {("image", "science"), ("cloud", "sys")})
@@ -96,14 +119,14 @@ class RandomProductsTestCase(unittest.TestCase):
         (cloud_map,) = cloud_maps(source, products)
         visible = cloud_map["mask_visible"][()]
         clouds = cloud_map["clouds"][()]
-        middle = datetime.fromtimestamp((cloud_map.attrs["jd"] - 2440587.5) * 86400, timezone.utc)
+        middle = map_middle(cloud_map)
         np.testing.assert_array_equal(visible, random_sky.visible_tiles(middle))
         self.assertTrue(np.isnan(clouds[~visible]).all())
         self.assertGreaterEqual(np.nanmin(clouds[visible]), 0)
         self.assertEqual(cloud_map.attrs["LSTMIN"], 68987760)
 
     def test_polls_do_not_repeat(self) -> None:
-        source = RandomProducts(seed=3)
+        source = random_products(seed=3)
         seen = [p["filename"] for p in poll_between(source, "2026-12-15T00:32:00", "2026-12-15T00:34:00")]
         self.assertTrue(seen)
         self.assertEqual(len(seen), len(set(seen)))
@@ -111,7 +134,7 @@ class RandomProductsTestCase(unittest.TestCase):
     def test_same_seed_same_products(self) -> None:
         results = []
         for seed in (7, 7, 8):
-            source = RandomProducts(seed=seed)
+            source = random_products(seed=seed)
             products = poll_between(source, "2026-12-15T00:32:00", "2026-12-15T00:33:00", step=60)
             results.append((products, [source.content(p["filename"]) for p in products]))
         self.assertEqual(results[0], results[1])
@@ -120,9 +143,9 @@ class RandomProductsTestCase(unittest.TestCase):
     def test_restart_gives_same_map(self) -> None:
         # A map comes out the same whether the source ran all night or
         # started just before it.
-        running = RandomProducts(seed=7)
+        running = random_products(seed=7)
         poll_between(running, "2026-12-15T00:32:00", "2026-12-15T00:40:00", step=60)
-        restarted = RandomProducts(seed=7)
+        restarted = random_products(seed=7)
         restarted.poll(utc("2026-12-15T00:40:00"))
         running_products = running.poll(utc("2026-12-15T00:41:00"))
         restarted_products = restarted.poll(utc("2026-12-15T00:41:00"))
@@ -130,7 +153,7 @@ class RandomProductsTestCase(unittest.TestCase):
         self.assertTrue([p for p in running_products if p["kind"] == "cloud"])
 
     def test_maps_evolve(self) -> None:
-        source = RandomProducts(seed=7, parameters=random_sky.random_parameters({"preset": "overcast"}))
+        source = random_products(seed=7, preset="overcast")
         products = poll_between(source, "2026-12-15T00:32:00", "2026-12-15T00:34:00", step=120)
         first, second = [f["clouds"][()] for f in cloud_maps(source, products)][:2]
         both = np.isfinite(first) & np.isfinite(second)
@@ -139,14 +162,14 @@ class RandomProductsTestCase(unittest.TestCase):
         self.assertGreater(np.corrcoef(first[both], second[both])[0, 1], 0.9)
 
     def test_default_cadence_is_every_block(self) -> None:
-        source = RandomProducts(seed=3)
+        source = random_products(seed=3)
         products = poll_between(source, "2026-12-15T00:32:00", "2026-12-15T00:42:00", step=60)
         blocks = sorted({p["seq"][0] for p in products if p["kind"] == "cloud"})
         self.assertEqual(blocks, list(range(blocks[0], blocks[-1] + 1, schedule.CLOUD_BLOCK)))
         self.assertGreater(len(blocks), 15)
 
     def test_cadence(self) -> None:
-        source = RandomProducts(seed=3, cadence=300)
+        source = random_products(seed=3, cadence=300)
         products = poll_between(source, "2026-12-15T00:32:00", "2026-12-15T01:02:00", step=60)
         clouds = [p for p in products if p["kind"] == "cloud" and p["filename"].endswith(".hdf5")]
         self.assertEqual(clouds[0]["seq"][0], 68987760)
@@ -160,7 +183,7 @@ class RandomProductsTestCase(unittest.TestCase):
             self.assertLess(seconds, 300 * k + DEFAULT_CADENCE - 0.1)
 
     def failure_products(self, **failures: float) -> list[dict[str, Any]]:
-        source = RandomProducts(seed=3, parameters=random_sky.random_parameters(failures))
+        source = random_products(seed=3, **failures)
         self.source = source
         return poll_between(source, "2026-12-15T00:32:00", "2026-12-15T00:42:00", step=60)
 
@@ -173,9 +196,7 @@ class RandomProductsTestCase(unittest.TestCase):
         self.assertTrue(3 < count < 15, count)
 
     def test_late(self) -> None:
-        source = RandomProducts(
-            seed=3, parameters=random_sky.random_parameters({"late_fraction": 1, "late_seconds": 60})
-        )
+        source = random_products(seed=3, late_fraction=1, late_seconds=60)
         source.poll(utc("2026-12-15T00:32:00"))
         self.assertEqual([p for p in source.poll(utc("2026-12-15T00:33:20")) if p["kind"] == "cloud"], [])
         late = [p for p in source.poll(utc("2026-12-15T00:33:22")) if p["kind"] == "cloud"]
@@ -192,7 +213,7 @@ class RandomProductsTestCase(unittest.TestCase):
         first = min((p for p in products if p["kind"] == "cloud"), key=lambda p: p["start"])
         self.assertEqual(datetime.fromisoformat(first["start"]).strftime("%H:%M:%S"), "00:21:09")
         (cloud_map, *_) = cloud_maps(self.source, products)
-        middle = datetime.fromtimestamp((cloud_map.attrs["jd"] - 2440587.5) * 86400, timezone.utc)
+        middle = map_middle(cloud_map)
         self.assertEqual(middle.strftime("%H:%M:%S"), "00:21:25")
 
     def test_all_nan(self) -> None:
@@ -208,7 +229,7 @@ class RandomProductsTestCase(unittest.TestCase):
         assert frames is not None
         counts = []
         for seed in range(200):
-            plan = RandomProducts(seed=seed).camera_dropout_plan(night)
+            plan = random_products(seed=seed).camera_dropout_plan(night)
             counts.append(sum(len(cameras) for cameras in plan.values()))
             for block, cameras in plan.items():
                 self.assertIn(block, frames)
@@ -220,30 +241,27 @@ class RandomProductsTestCase(unittest.TestCase):
     def test_camera_dropout_plan_is_reproducible(self) -> None:
         night = utc("2026-12-15T04:00:00")
         self.assertEqual(
-            RandomProducts(seed=11).camera_dropout_plan(night),
-            RandomProducts(seed=11).camera_dropout_plan(night),
+            random_products(seed=11).camera_dropout_plan(night),
+            random_products(seed=11).camera_dropout_plan(night),
         )
-        no_dropouts = random_sky.random_parameters({"camera_dropouts": 0})
-        self.assertEqual(RandomProducts(seed=11, parameters=no_dropouts).camera_dropout_plan(night), {})
+        self.assertEqual(random_products(seed=11, camera_dropouts=0).camera_dropout_plan(night), {})
 
     def test_camera_dropout_in_map(self) -> None:
         # With so many dropouts, every map loses some camera.
-        parameters = random_sky.random_parameters({"camera_dropouts": 20000})
-        source = RandomProducts(seed=3, parameters=parameters)
+        source = random_products(seed=3, camera_dropouts=20000)
         products = poll_between(source, "2026-12-15T00:32:00", "2026-12-15T00:33:00", step=60)
         (cloud_map, *_) = cloud_maps(source, products)
         clouds, visible = cloud_map["clouds"][()], cloud_map["mask_visible"][()]
         self.assertGreater((visible & np.isnan(clouds)).sum(), 200)
         self.assertTrue((cloud_map["nobs"][()][visible & np.isnan(clouds)] == 0).all())
 
-        parameters = random_sky.random_parameters({"camera_dropouts": 0})
-        source = RandomProducts(seed=3, parameters=parameters)
+        source = random_products(seed=3, camera_dropouts=0)
         products = poll_between(source, "2026-12-15T00:32:00", "2026-12-15T00:33:00", step=60)
         (cloud_map, *_) = cloud_maps(source, products)
         self.assertFalse(np.isnan(cloud_map["clouds"][()][cloud_map["mask_visible"][()]]).any())
 
     def test_unknown_file(self) -> None:
-        self.assertIsNone(RandomProducts(seed=3).content("/tmpdata/raw/nothing.fits"))
+        self.assertIsNone(random_products(seed=3).content("/tmpdata/raw/nothing.fits"))
 
 
 class ReplayProductsTestCase(unittest.TestCase):
@@ -334,13 +352,25 @@ class MakeProductSourceTestCase(unittest.TestCase):
         )
         assert isinstance(source, RandomProducts)
         self.assertEqual((source.seed, source.cadence), (5, 60))
-        self.assertEqual(source.parameters["coverage"], 0.9)
+        self.assertEqual(source.sky, random_sky.PRESETS["overcast"])
 
     def test_random_defaults(self) -> None:
         source = make_product_source(self.config(simulated_data_products="random"))
         assert isinstance(source, RandomProducts)
         self.assertEqual((source.seed, source.cadence), (0, DEFAULT_CADENCE))
-        self.assertEqual(source.parameters, random_sky.DEFAULTS)
+        self.assertEqual(source.sky, random_sky.SkyParameters())
+        self.assertEqual(
+            source.failures,
+            FailureParameters(
+                camera_dropouts=2,
+                dropout_fraction=0,
+                late_fraction=0,
+                late_seconds=0,
+                stale_fraction=0,
+                stale_seconds=0,
+                nan_fraction=0,
+            ),
+        )
 
     def test_replay(self) -> None:
         with tempfile.TemporaryDirectory() as tempdir:

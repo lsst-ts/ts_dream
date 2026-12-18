@@ -19,9 +19,18 @@
 # You should have received a copy of the GNU General Public License
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
-__all__ = ["DEFAULT_CADENCE", "ProductSource", "RandomProducts", "ReplayProducts", "make_product_source"]
+__all__ = [
+    "DEFAULT_CADENCE",
+    "FailureParameters",
+    "ProductSource",
+    "RandomProducts",
+    "ReplayProducts",
+    "make_product_source",
+]
 
 import abc
+import copy
+import dataclasses
 import hashlib
 import json
 import math
@@ -34,6 +43,9 @@ from typing import Any
 
 import numpy as np
 
+from lsst.ts import salobj
+
+from ..config_schema import CONFIG_SCHEMA
 from . import random_sky, schedule
 from .cloud_map import make_cloud_map
 
@@ -43,6 +55,10 @@ CONTENT_LIFETIME = timedelta(hours=1)
 
 # Seconds between cloud maps: one per block of frames, as DREAM does.
 DEFAULT_CADENCE = schedule.CLOUD_BLOCK * schedule.FRAME_PERIOD
+
+# Fills in the schema's defaults for simulation_mode_parameters, which the CSC
+# does not do when it reads its configuration.
+SIMULATION_VALIDATOR = salobj.DefaultingValidator(CONFIG_SCHEMA["properties"]["simulation_mode_parameters"])
 
 
 class ProductSource(abc.ABC):
@@ -143,6 +159,41 @@ def describe(
 
 
 @dataclass(frozen=True)
+class FailureParameters:
+    """How often, and how badly, simulated cloud maps go wrong.
+
+    There are no defaults here: they are in the configuration schema, and
+    `make_product_source` takes them from there.
+
+    Attributes
+    ----------
+    camera_dropouts : `float`
+        Average number of times a night that a cloud map is missing one
+        camera.
+    dropout_fraction : `float`
+        Fraction of cloud maps never published.
+    late_fraction : `float`
+        Fraction of cloud maps published late.
+    late_seconds : `float`
+        How late those maps are, in seconds.
+    stale_fraction : `float`
+        Fraction of cloud maps whose timestamps are too old.
+    stale_seconds : `float`
+        How old those timestamps are, in seconds.
+    nan_fraction : `float`
+        Fraction of cloud maps that are all NaN.
+    """
+
+    camera_dropouts: float
+    dropout_fraction: float
+    late_fraction: float
+    late_seconds: float
+    stale_fraction: float
+    stale_seconds: float
+    nan_fraction: float
+
+
+@dataclass(frozen=True)
 class Failures:
     """What goes wrong with one cloud map."""
 
@@ -171,9 +222,10 @@ class RandomProducts(ProductSource):
     ----------
     seed : `int`
         Seed for the simulated sky.
-    parameters : `dict` | `None`
-        Parameters from `random_sky.random_parameters`, or `None` for
-        `random_sky.DEFAULTS`.
+    sky : `random_sky.SkyParameters`
+        Parameters of the sky.
+    failures : `FailureParameters`
+        How often, and how badly, cloud maps go wrong.
     cadence : `float`
         Seconds between cloud maps. Maps are made at the end of a block of
         frames: the first of each night, then the first at or after each
@@ -187,13 +239,15 @@ class RandomProducts(ProductSource):
     def __init__(
         self,
         seed: int,
-        parameters: dict[str, Any] | None = None,
+        sky: random_sky.SkyParameters,
+        failures: FailureParameters,
         cadence: float = DEFAULT_CADENCE,
         roof_open: bool = True,
     ) -> None:
         super().__init__()
         self.seed = seed
-        self.parameters = dict(random_sky.DEFAULTS if parameters is None else parameters)
+        self.sky = sky
+        self.failures = failures
         self.cadence = cadence
         self.roof_open = roof_open
         self.lock = threading.Lock()
@@ -207,7 +261,7 @@ class RandomProducts(ProductSource):
         self.cloud_field: random_sky.CloudField | None = None
 
     def due(self, begin: datetime, end: datetime) -> list[dict[str, Any]]:
-        late_seconds = self.parameters["late_seconds"] if self.parameters["late_fraction"] > 0 else 0
+        late_seconds = self.failures.late_seconds if self.failures.late_fraction > 0 else 0
         announced = schedule.announcements(begin - timedelta(seconds=late_seconds), end, self.roof_open)
 
         products = []
@@ -234,16 +288,16 @@ class RandomProducts(ProductSource):
         for block, announcement in sorted(blocks.items()):
             if not self.is_published(block, announcement.end):
                 continue
-            failures = self.failures(block)
+            failures = self.map_failures(block)
             time = announcement.time
             if failures.late:
-                time += timedelta(seconds=self.parameters["late_seconds"])
+                time += timedelta(seconds=self.failures.late_seconds)
             if failures.dropped or not begin < time <= end:
                 continue
             start, block_end = announcement.start, announcement.end
             if failures.stale:
-                start -= timedelta(seconds=self.parameters["stale_seconds"])
-                block_end -= timedelta(seconds=self.parameters["stale_seconds"])
+                start -= timedelta(seconds=self.failures.stale_seconds)
+                block_end -= timedelta(seconds=self.failures.stale_seconds)
             contents = self.make_cloud_map(announcement, failures, time, start, block_end)
             for filename, content in zip(schedule.cloud_filenames(start, block_end), contents):
                 files[filename] = (time, content)
@@ -306,7 +360,7 @@ class RandomProducts(ProductSource):
                     if self.map_number(block, first_block) is not None
                 ]
                 rng = np.random.default_rng([self.seed, first_block, 2])
-                for _ in range(rng.poisson(self.parameters["camera_dropouts"])):
+                for _ in range(rng.poisson(self.failures.camera_dropouts)):
                     block = maps[rng.integers(len(maps))]
                     camera = schedule.CAMERAS[rng.integers(len(schedule.CAMERAS))]
                     plan.setdefault(block, set()).add(camera)
@@ -339,14 +393,14 @@ class RandomProducts(ProductSource):
         first_block = self.first_block(end)
         return first_block is not None and self.map_number(block, first_block) is not None
 
-    def failures(self, block: int) -> Failures:
+    def map_failures(self, block: int) -> Failures:
         """Decide what goes wrong with the cloud map for a block."""
         draws = np.random.default_rng([self.seed, block, 1]).random(4)
         return Failures(
-            dropped=bool(draws[0] < self.parameters["dropout_fraction"]),
-            late=bool(draws[1] < self.parameters["late_fraction"]),
-            stale=bool(draws[2] < self.parameters["stale_fraction"]),
-            all_nan=bool(draws[3] < self.parameters["nan_fraction"]),
+            dropped=bool(draws[0] < self.failures.dropout_fraction),
+            late=bool(draws[1] < self.failures.late_fraction),
+            stale=bool(draws[2] < self.failures.stale_fraction),
+            all_nan=bool(draws[3] < self.failures.nan_fraction),
         )
 
     def field_at(self, block: int, end: datetime) -> random_sky.CloudField:
@@ -356,7 +410,7 @@ class RandomProducts(ProductSource):
         assert first_block is not None
         cloud_field = self.cloud_field
         if cloud_field is None or not first_block <= cloud_field.map_index <= block:
-            cloud_field = random_sky.CloudField(self.seed, self.parameters, first_block)
+            cloud_field = random_sky.CloudField(self.seed, self.sky, first_block)
         block_seconds = schedule.CLOUD_BLOCK * schedule.FRAME_PERIOD
         for later in range(cloud_field.map_index + schedule.CLOUD_BLOCK, block + 1, schedule.CLOUD_BLOCK):
             if self.map_number(later, first_block) is not None:
@@ -503,8 +557,8 @@ def make_product_source(config: SimpleNamespace) -> ProductSource | None:
     ----------
     config : `types.SimpleNamespace`
         CSC configuration. The CSC does not fill in schema defaults, so a
-        missing ``simulated_data_products`` means off, and missing
-        ``simulation_mode_parameters`` mean the defaults.
+        missing ``simulated_data_products`` means off. The defaults of
+        ``simulation_mode_parameters`` come from the schema.
 
     Returns
     -------
@@ -517,17 +571,24 @@ def make_product_source(config: SimpleNamespace) -> ProductSource | None:
         If the mode or the preset is unknown, or replay mode finds no files.
     FileNotFoundError
         If replay mode's directory does not exist.
+    jsonschema.ValidationError
+        If ``simulation_mode_parameters`` does not match the schema.
     """
     mode = getattr(config, "simulated_data_products", "off")
     if mode in ("off", False):  # YAML reads an unquoted off as false.
         return None
-    simulation_parameters = getattr(config, "simulation_mode_parameters", None) or {}
+    simulation_parameters = SIMULATION_VALIDATOR.validate(
+        copy.deepcopy(getattr(config, "simulation_mode_parameters", None))
+    )
     cadence = simulation_parameters.get("cadence", DEFAULT_CADENCE)
     if mode == "random":
-        random_config = simulation_parameters.get("random", {})
+        random_config = simulation_parameters["random"]
         return RandomProducts(
-            seed=random_config.get("seed", 0),
-            parameters=random_sky.random_parameters(random_config),
+            seed=random_config["seed"],
+            sky=random_sky.sky_parameters(random_config),
+            failures=FailureParameters(
+                **{field.name: random_config[field.name] for field in dataclasses.fields(FailureParameters)}
+            ),
             cadence=cadence,
         )
     if mode == "replay":

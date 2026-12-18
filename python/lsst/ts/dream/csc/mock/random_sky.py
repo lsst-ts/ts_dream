@@ -21,8 +21,6 @@
 
 """Random but realistic cloud maps.
 
-This follows the quick-look script plot_dream_random_sky.py (SSW-3365):
-
 * A Gaussian random field with a power-law angular spectrum gives patchy,
   cloud-like structure. ``spectral_index`` sets how clumpy it is.
 * A threshold turns it into extinction: ``coverage`` is the fraction of the
@@ -43,305 +41,332 @@ map comes out the same no matter when the CSC started.
 
 __all__ = [
     "CAMERA_OUTLINES",
-    "DEFAULTS",
     "NSIDE",
     "PRESETS",
     "CloudField",
+    "SkyParameters",
     "coverage_at",
     "make_field",
-    "random_parameters",
     "sky_map",
+    "sky_parameters",
     "to_extinction",
     "visible_tiles",
 ]
 
+import dataclasses
 import threading
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 import erfa
 import healpy as hp
 import numpy as np
+import shapely
+from astropy.time import Time
 
 from .cloud_map import NPIX
 from .cloud_map import NSIDE as MAP_NSIDE
-from .schedule import SITE_LATITUDE, SITE_LONGITUDE, UNIX_EPOCH_JD
+from .schedule import SITE_LATITUDE, SITE_LONGITUDE
 
 NSIDE = 64  # resolution of the simulated field
 # Outline of each camera's frame on the sky, as (altitude, azimuth) points in
 # degrees, azimuth east of north, going around the frame. The cameras are
-# fixed to the ground, so their outlines are too. These are the edges of the
-# 4008 x 2672 pixel frames, 13 points along the long sides and 9 along the
-# short ones, from DREAM's most recent astrometric solutions, of 2025-03-15,
-# in the astromasterCP?.npy files of dreamtv.
+# fixed to the ground, so their outlines are too. Extracted from the
+# astromasterCP?.npy files in DREAM.
 CAMERA_OUTLINES: dict[str, tuple[tuple[float, float], ...]] = {
     "N": (
-        (53.09, 290.63),
-        (57.16, 294.12),
-        (61.52, 299.15),
-        (65.98, 306.58),
-        (70.18, 317.83),
-        (73.47, 334.82),
-        (74.90, 357.71),
-        (73.83, 21.15),
-        (70.76, 39.13),
-        (66.64, 51.13),
-        (62.18, 59.03),
-        (57.78, 64.35),
-        (53.66, 68.02),
-        (50.12, 62.09),
-        (46.11, 56.68),
-        (41.71, 51.83),
-        (37.05, 47.52),
-        (32.26, 43.72),
-        (27.49, 40.38),
-        (22.85, 37.42),
-        (18.44, 34.79),
-        (19.33, 30.03),
-        (20.22, 24.68),
-        (21.04, 18.81),
-        (21.70, 12.48),
-        (22.12, 5.84),
-        (22.25, 359.03),
-        (22.07, 352.23),
-        (21.62, 345.63),
-        (20.94, 339.37),
-        (20.11, 333.57),
-        (19.21, 328.32),
-        (18.33, 323.64),
-        (22.67, 320.97),
-        (27.25, 318.00),
-        (31.96, 314.65),
-        (36.67, 310.86),
-        (41.27, 306.58),
-        (45.61, 301.78),
-        (49.58, 296.44),
+        (53.36, 290.93),
+        (57.41, 294.46),
+        (61.76, 299.57),
+        (66.20, 307.12),
+        (70.37, 318.57),
+        (73.59, 335.84),
+        (74.90, 358.90),
+        (73.73, 22.21),
+        (70.58, 39.90),
+        (66.42, 51.69),
+        (61.94, 59.46),
+        (57.53, 64.71),
+        (53.40, 68.32),
+        (49.87, 62.41),
+        (45.87, 57.00),
+        (41.49, 52.14),
+        (36.84, 47.82),
+        (32.07, 44.01),
+        (27.31, 40.65),
+        (22.68, 37.68),
+        (18.28, 35.03),
+        (19.18, 30.28),
+        (20.10, 24.94),
+        (20.95, 19.07),
+        (21.64, 12.75),
+        (22.09, 6.11),
+        (22.25, 359.30),
+        (22.11, 352.51),
+        (21.69, 345.90),
+        (21.04, 339.63),
+        (20.23, 333.82),
+        (19.36, 328.56),
+        (18.50, 323.88),
+        (22.85, 321.23),
+        (27.44, 318.27),
+        (32.16, 314.93),
+        (36.89, 311.16),
+        (41.49, 306.89),
+        (45.84, 302.09),
+        (49.83, 296.75),
     ),
     "E": (
-        (54.07, 20.75),
-        (58.24, 24.36),
-        (62.69, 29.60),
-        (67.20, 37.42),
-        (71.40, 49.47),
-        (74.55, 67.90),
-        (75.64, 92.37),
-        (74.13, 116.10),
-        (70.73, 133.28),
-        (66.45, 144.42),
-        (61.93, 151.67),
-        (57.54, 156.55),
-        (53.45, 159.92),
-        (50.01, 154.02),
-        (46.10, 148.60),
-        (41.80, 143.73),
-        (37.24, 139.38),
-        (32.55, 135.53),
-        (27.84, 132.13),
-        (23.25, 129.10),
-        (18.87, 126.40),
-        (19.78, 121.72),
-        (20.72, 116.44),
-        (21.59, 110.61),
-        (22.31, 104.30),
-        (22.78, 97.63),
-        (22.97, 90.77),
-        (22.83, 83.89),
-        (22.39, 77.17),
-        (21.70, 70.78),
-        (20.83, 64.84),
-        (19.88, 59.44),
-        (18.92, 54.63),
-        (23.37, 51.95),
-        (28.05, 48.95),
-        (32.85, 45.54),
-        (37.63, 41.68),
-        (42.27, 37.30),
-        (46.63, 32.35),
-        (50.60, 26.82),
+        (53.97, 21.27),
+        (58.12, 24.93),
+        (62.55, 30.23),
+        (67.03, 38.11),
+        (71.19, 50.16),
+        (74.29, 68.43),
+        (75.36, 92.48),
+        (73.88, 115.83),
+        (70.52, 132.90),
+        (66.28, 144.07),
+        (61.80, 151.37),
+        (57.43, 156.31),
+        (53.35, 159.73),
+        (49.89, 153.88),
+        (45.95, 148.52),
+        (41.64, 143.69),
+        (37.06, 139.39),
+        (32.35, 135.57),
+        (27.63, 132.19),
+        (23.03, 129.19),
+        (18.65, 126.51),
+        (19.55, 121.83),
+        (20.47, 116.55),
+        (21.33, 110.73),
+        (22.04, 104.43),
+        (22.51, 97.78),
+        (22.69, 90.93),
+        (22.55, 84.06),
+        (22.12, 77.36),
+        (21.44, 70.98),
+        (20.58, 65.05),
+        (19.64, 59.65),
+        (18.70, 54.85),
+        (23.15, 52.19),
+        (27.84, 49.21),
+        (32.65, 45.83),
+        (37.45, 42.00),
+        (42.10, 37.66),
+        (46.48, 32.76),
+        (50.47, 27.28),
     ),
     "S": (
-        (53.58, 110.13),
-        (57.70, 113.53),
-        (62.14, 118.47),
-        (66.68, 125.82),
-        (70.96, 137.13),
-        (74.33, 154.61),
-        (75.77, 178.64),
-        (74.60, 203.11),
-        (71.39, 221.30),
-        (67.18, 233.12),
-        (62.68, 240.78),
-        (58.27, 245.90),
-        (54.14, 249.44),
-        (50.67, 243.47),
-        (46.73, 238.01),
-        (42.38, 233.11),
-        (37.76, 228.76),
-        (32.99, 224.92),
-        (28.21, 221.54),
-        (23.53, 218.54),
-        (19.08, 215.87),
-        (20.01, 211.09),
-        (20.94, 205.72),
-        (21.79, 199.80),
-        (22.46, 193.41),
-        (22.89, 186.68),
-        (23.01, 179.76),
-        (22.81, 172.85),
-        (22.31, 166.13),
-        (21.56, 159.76),
-        (20.66, 153.86),
-        (19.68, 148.53),
-        (18.73, 143.79),
-        (23.16, 141.08),
-        (27.81, 138.04),
-        (32.57, 134.62),
-        (37.30, 130.75),
-        (41.89, 126.38),
-        (46.21, 121.47),
-        (50.13, 116.04),
+        (53.32, 110.16),
+        (57.45, 113.52),
+        (61.89, 118.38),
+        (66.45, 125.60),
+        (70.77, 136.70),
+        (74.21, 153.88),
+        (75.76, 177.71),
+        (74.70, 202.33),
+        (71.57, 220.84),
+        (67.40, 232.89),
+        (62.93, 240.67),
+        (58.53, 245.88),
+        (54.40, 249.47),
+        (50.92, 243.48),
+        (46.96, 238.01),
+        (42.61, 233.11),
+        (37.97, 228.78),
+        (33.19, 224.96),
+        (28.39, 221.59),
+        (23.71, 218.61),
+        (19.24, 215.96),
+        (20.15, 211.17),
+        (21.06, 205.79),
+        (21.88, 199.86),
+        (22.53, 193.46),
+        (22.92, 186.72),
+        (23.01, 179.80),
+        (22.78, 172.89),
+        (22.24, 166.18),
+        (21.47, 159.82),
+        (20.53, 153.93),
+        (19.54, 148.60),
+        (18.57, 143.88),
+        (22.99, 141.15),
+        (27.62, 138.10),
+        (32.37, 134.66),
+        (37.09, 130.77),
+        (41.67, 126.39),
+        (45.97, 121.49),
+        (49.88, 116.05),
     ),
     "W": (
-        (53.41, 200.98),
-        (57.47, 204.63),
-        (61.82, 209.89),
-        (66.24, 217.64),
-        (70.34, 229.35),
-        (73.45, 246.82),
-        (74.63, 269.75),
-        (73.34, 292.54),
-        (70.16, 309.78),
-        (66.00, 321.32),
-        (61.54, 328.99),
-        (57.15, 334.21),
-        (53.03, 337.86),
-        (49.49, 331.98),
-        (45.49, 326.60),
-        (41.12, 321.77),
-        (36.48, 317.49),
-        (31.72, 313.71),
-        (26.98, 310.36),
-        (22.37, 307.38),
-        (18.01, 304.73),
-        (18.90, 300.01),
-        (19.80, 294.72),
-        (20.65, 288.89),
-        (21.33, 282.61),
-        (21.79, 276.00),
-        (21.96, 269.22),
-        (21.83, 262.44),
-        (21.43, 255.84),
-        (20.81, 249.57),
-        (20.02, 243.76),
-        (19.17, 238.48),
-        (18.32, 233.79),
-        (22.70, 231.19),
-        (27.31, 228.25),
-        (32.05, 224.93),
-        (36.81, 221.18),
-        (41.45, 216.94),
-        (45.84, 212.15),
-        (49.85, 206.82),
+        (53.51, 200.79),
+        (57.59, 204.40),
+        (61.96, 209.60),
+        (66.41, 217.29),
+        (70.55, 228.99),
+        (73.71, 246.61),
+        (74.91, 269.91),
+        (73.60, 293.07),
+        (70.37, 310.44),
+        (66.17, 321.98),
+        (61.68, 329.59),
+        (57.27, 334.76),
+        (53.13, 338.37),
+        (49.62, 332.43),
+        (45.64, 327.00),
+        (41.29, 322.13),
+        (36.67, 317.81),
+        (31.93, 313.99),
+        (27.19, 310.61),
+        (22.59, 307.62),
+        (18.24, 304.95),
+        (19.14, 300.23),
+        (20.06, 294.92),
+        (20.91, 289.08),
+        (21.60, 282.79),
+        (22.06, 276.17),
+        (22.24, 269.38),
+        (22.11, 262.59),
+        (21.71, 255.98),
+        (21.07, 249.70),
+        (20.27, 243.88),
+        (19.40, 238.59),
+        (18.55, 233.90),
+        (22.92, 231.28),
+        (27.52, 228.32),
+        (32.25, 224.97),
+        (36.99, 221.19),
+        (41.61, 216.90),
+        (45.98, 212.07),
+        (49.98, 206.68),
     ),
     "C": (
-        (49.99, 328.68),
-        (53.46, 323.91),
-        (57.13, 317.68),
-        (60.73, 309.45),
-        (63.89, 298.58),
-        (66.11, 284.80),
-        (66.90, 268.93),
-        (66.05, 253.10),
-        (63.77, 239.42),
-        (60.58, 228.64),
-        (56.96, 220.47),
-        (53.27, 214.29),
-        (49.77, 209.56),
-        (51.40, 201.98),
-        (52.59, 193.45),
-        (53.18, 184.23),
-        (53.04, 174.73),
-        (52.16, 165.48),
-        (50.64, 156.89),
-        (48.64, 149.24),
-        (46.36, 142.61),
-        (49.39, 137.53),
-        (52.52, 131.17),
-        (55.50, 123.23),
-        (58.04, 113.49),
-        (59.79, 102.01),
-        (60.43, 89.39),
-        (59.84, 76.76),
-        (58.14, 65.23),
-        (55.62, 55.43),
-        (52.66, 47.45),
-        (49.56, 41.05),
-        (46.56, 35.94),
-        (48.84, 29.28),
-        (50.85, 21.60),
-        (52.38, 12.98),
-        (53.26, 3.68),
-        (53.40, 354.15),
-        (52.81, 344.88),
-        (51.61, 336.31),
+        (50.13, 329.13),
+        (53.63, 324.37),
+        (57.31, 318.17),
+        (60.94, 309.93),
+        (64.13, 299.02),
+        (66.38, 285.13),
+        (67.18, 269.09),
+        (66.31, 253.08),
+        (64.01, 239.29),
+        (60.79, 228.47),
+        (57.14, 220.30),
+        (53.43, 214.15),
+        (49.91, 209.44),
+        (51.50, 201.82),
+        (52.66, 193.26),
+        (53.20, 184.02),
+        (53.01, 174.53),
+        (52.09, 165.29),
+        (50.53, 156.74),
+        (48.50, 149.13),
+        (46.20, 142.54),
+        (49.20, 137.45),
+        (52.30, 131.09),
+        (55.27, 123.17),
+        (57.79, 113.47),
+        (59.51, 102.07),
+        (60.15, 89.56),
+        (59.57, 77.03),
+        (57.88, 65.58),
+        (55.39, 55.82),
+        (52.45, 47.85),
+        (49.37, 41.46),
+        (46.39, 36.34),
+        (48.71, 29.72),
+        (50.74, 22.08),
+        (52.31, 13.50),
+        (53.24, 4.22),
+        (53.43, 354.68),
+        (52.88, 345.40),
+        (51.73, 336.80),
     ),
 }
 
 # Points of a tile, out of its center and four corners, that must be inside a
-# camera's frame for the tile to be visible. This matches the visible tiles
-# of DREAM's maps of 2025-06-24 to within 1%.
+# camera's frame for the tile to be visible.
 POINTS_INSIDE = 2
 
-# Parameters of the simulated sky, when neither the preset nor the
-# configuration sets them. With coverage_start or coverage_end set, coverage
-# ramps from one to the other over ramp_hours, from the start of the night.
-DEFAULTS: dict[str, Any] = dict(
-    coverage=0.3,
-    coverage_start=None,
-    coverage_end=None,
-    ramp_hours=3.0,
-    extinction_scale=0.5,
-    spectral_index=3.5,
-    wind_speed=10.0,  # deg/hr
-    wind_direction=270.0,  # deg; where the wind comes from, east of north
-    persistence=0.95,
-    persistence_time=300.0,  # seconds
-    camera_dropouts=2.0,  # cameras missing from a map, per night, on average
-    dropout_fraction=0.0,
-    late_fraction=0.0,
-    late_seconds=0.0,
-    stale_fraction=0.0,
-    stale_seconds=0.0,
-    nan_fraction=0.0,
-)
 
-PRESETS: dict[str, dict[str, Any]] = {
-    "clear": dict(coverage=0.0),
-    "scattered": dict(coverage=0.3, extinction_scale=0.5, persistence=0.95),
-    "overcast": dict(coverage=0.9, extinction_scale=1.5, persistence=0.98),
-    "front": dict(coverage_start=0.0, coverage_end=0.9, ramp_hours=3),
-    "clearing": dict(coverage_start=0.9, coverage_end=0.0, ramp_hours=3),
+@dataclass(frozen=True)
+class SkyParameters:
+    """Parameters of the simulated sky.
+
+    The defaults apply when neither the preset nor ts_config_ocs sets a
+    parameter.
+
+    Attributes
+    ----------
+    coverage : `float`
+        Fraction of the sky with cloud.
+    coverage_start : `float` | `None`
+        Coverage at the start of the night, if it ramps; `None` for
+        ``coverage``.
+    coverage_end : `float` | `None`
+        Coverage at the end of the ramp, if it ramps; `None` for
+        ``coverage``.
+    ramp_hours : `float`
+        Hours from the start of the night for coverage to ramp from
+        ``coverage_start`` to ``coverage_end``.
+    extinction_scale : `float`
+        Magnitudes of extinction per unit of the random field above the cloud
+        threshold.
+    spectral_index : `float`
+        Power-law index of the field's angular spectrum; larger is smoother.
+    wind_speed : `float`
+        Speed the clouds drift, in deg/hr.
+    wind_direction : `float`
+        Where the wind comes from, in degrees east of north.
+    persistence : `float`
+        How much of the field survives ``persistence_time``.
+    persistence_time : `float`
+        Seconds over which ``persistence`` applies.
+    """
+
+    coverage: float = 0.3
+    coverage_start: float | None = None
+    coverage_end: float | None = None
+    ramp_hours: float = 3.0
+    extinction_scale: float = 0.5
+    spectral_index: float = 3.5
+    wind_speed: float = 10.0
+    wind_direction: float = 270.0
+    persistence: float = 0.95
+    persistence_time: float = 300.0
+
+
+PRESETS: dict[str, SkyParameters] = {
+    "clear": SkyParameters(coverage=0.0),
+    "scattered": SkyParameters(coverage=0.3, extinction_scale=0.5, persistence=0.95),
+    "overcast": SkyParameters(coverage=0.9, extinction_scale=1.5, persistence=0.98),
+    "front": SkyParameters(coverage_start=0.0, coverage_end=0.9, ramp_hours=3),
+    "clearing": SkyParameters(coverage_start=0.9, coverage_end=0.0, ramp_hours=3),
 }
 
 # hp.synfast draws from numpy's global random state.
 RNG_LOCK = threading.Lock()
 
 
-def random_parameters(config: dict[str, Any]) -> dict[str, Any]:
+def sky_parameters(config: Mapping[str, Any]) -> SkyParameters:
     """Combine the defaults, a preset and explicit settings.
 
     Parameters
     ----------
-    config : `dict`
+    config : `collections.abc.Mapping`
         The ``random`` section of the configuration. Its ``preset``, if any,
-        names an entry of `PRESETS`; every other setting except ``seed``
-        overrides the preset's value.
+        names an entry of `PRESETS`, and any parameter of `SkyParameters`
+        overrides the preset's value. Its other settings are not about the
+        sky, and are ignored.
 
     Returns
     -------
-    parameters : `dict`
-        Every parameter in `DEFAULTS`.
+    parameters : `SkyParameters`
+        The parameters.
 
     Raises
     ------
@@ -351,18 +376,18 @@ def random_parameters(config: dict[str, Any]) -> dict[str, Any]:
     preset = config.get("preset")
     if preset is not None and preset not in PRESETS:
         raise ValueError(f"Unknown preset {preset!r}; expected one of {sorted(PRESETS)}")
-    preset_values = {} if preset is None else PRESETS[preset]
-    explicit_overrides = {key: value for key, value in config.items() if key not in ("seed", "preset")}
-    return {**DEFAULTS, **preset_values, **explicit_overrides}
+    base = SkyParameters() if preset is None else PRESETS[preset]
+    names = {field.name for field in dataclasses.fields(SkyParameters)}
+    return dataclasses.replace(base, **{key: value for key, value in config.items() if key in names})
 
 
-def coverage_at(parameters: dict[str, Any], hours: float) -> float:
+def coverage_at(parameters: SkyParameters, hours: float) -> float:
     """Find the cloud coverage some time into the night.
 
     Parameters
     ----------
-    parameters : `dict`
-        Parameters from `random_parameters`.
+    parameters : `SkyParameters`
+        Parameters of the sky.
     hours : `float`
         Hours since the start of the night.
 
@@ -371,13 +396,13 @@ def coverage_at(parameters: dict[str, Any], hours: float) -> float:
     coverage : `float`
         Fraction of the sky with cloud.
     """
-    coverage_start = parameters["coverage_start"]
-    coverage_end = parameters["coverage_end"]
+    coverage_start = parameters.coverage_start
+    coverage_end = parameters.coverage_end
     if coverage_start is None and coverage_end is None:
-        return parameters["coverage"]
-    coverage_start = parameters["coverage"] if coverage_start is None else coverage_start
-    coverage_end = parameters["coverage"] if coverage_end is None else coverage_end
-    fraction = min(max(hours / parameters["ramp_hours"], 0.0), 1.0)
+        return parameters.coverage
+    coverage_start = parameters.coverage if coverage_start is None else coverage_start
+    coverage_end = parameters.coverage if coverage_end is None else coverage_end
+    fraction = min(max(hours / parameters.ramp_hours, 0.0), 1.0)
     return coverage_start + (coverage_end - coverage_start) * fraction
 
 
@@ -440,8 +465,8 @@ class CloudField:
     ----------
     seed : `int`
         Seed for the simulated sky.
-    parameters : `dict`
-        Parameters from `random_parameters`.
+    parameters : `SkyParameters`
+        Parameters of the sky.
     map_index : `int`
         Index of the night's first map.
 
@@ -455,12 +480,12 @@ class CloudField:
         Hours since the night's first map.
     """
 
-    def __init__(self, seed: int, parameters: dict[str, Any], map_index: int) -> None:
+    def __init__(self, seed: int, parameters: SkyParameters, map_index: int) -> None:
         self.seed = seed
         self.parameters = parameters
         self.map_index = map_index
         self.hours = 0.0
-        self.field = make_field(seed, map_index, spectral_index=parameters["spectral_index"])
+        self.field = make_field(seed, map_index, spectral_index=parameters.spectral_index)
 
     def step(self, map_index: int, seconds: float) -> None:
         """Evolve the field to a later map.
@@ -475,13 +500,13 @@ class CloudField:
             Time since the previous map.
         """
         parameters = self.parameters
-        distance = parameters["wind_speed"] * seconds / 3600
-        direction = np.radians(parameters["wind_direction"])
+        distance = parameters.wind_speed * seconds / 3600
+        direction = np.radians(parameters.wind_direction)
         # Rotator moves the field by -(d_lon, d_lat), and the wind blows
         # toward wind_direction + 180.
         d_lon, d_lat = distance * np.sin(direction), distance * np.cos(direction)
-        persistence = parameters["persistence"] ** (seconds / parameters["persistence_time"])
-        new_field = make_field(self.seed, map_index, spectral_index=parameters["spectral_index"])
+        persistence = parameters.persistence ** (seconds / parameters.persistence_time)
+        new_field = make_field(self.seed, map_index, spectral_index=parameters.spectral_index)
 
         field = hp.Rotator(rot=[d_lon, d_lat], deg=True).rotate_map_pixel(self.field)
         field = persistence * field + np.sqrt(1 - persistence**2) * new_field
@@ -500,7 +525,7 @@ class CloudField:
             ground-fixed frame.
         """
         return to_extinction(
-            self.field, coverage_at(self.parameters, self.hours), self.parameters["extinction_scale"]
+            self.field, coverage_at(self.parameters, self.hours), self.parameters.extinction_scale
         )
 
 
@@ -525,47 +550,14 @@ def local_directions(vectors: np.ndarray, time: datetime) -> np.ndarray:
     """
     ra = np.arctan2(vectors[..., 1], vectors[..., 0])
     dec = np.arcsin(np.clip(vectors[..., 2], -1, 1))
-    era = erfa.era00(UNIX_EPOCH_JD, time.timestamp() / 86400)
+    utc_time = Time(time, scale="utc")
+    era = erfa.era00(utc_time.jd1, utc_time.jd2)
     hour_angle = era + np.radians(SITE_LONGITUDE) - ra
     latitude = np.radians(SITE_LATITUDE)
     east = -np.cos(dec) * np.sin(hour_angle)
     north = np.sin(dec) * np.cos(latitude) - np.cos(dec) * np.cos(hour_angle) * np.sin(latitude)
     up = np.sin(dec) * np.sin(latitude) + np.cos(dec) * np.cos(hour_angle) * np.cos(latitude)
     return np.stack([east, north, up], axis=-1)
-
-
-def horizontal_vectors(altitude: np.ndarray, azimuth: np.ndarray) -> np.ndarray:
-    """Turn altitude and azimuth, in degrees, into unit vectors toward local
-    east, north and the zenith."""
-    altitude, azimuth = np.radians(altitude), np.radians(azimuth)
-    return np.stack(
-        [np.cos(altitude) * np.sin(azimuth), np.cos(altitude) * np.cos(azimuth), np.sin(altitude)], axis=-1
-    )
-
-
-def inside_polygon(points: np.ndarray, polygon: np.ndarray) -> np.ndarray:
-    """Find which points of a plane are inside a polygon.
-
-    Parameters
-    ----------
-    points : `numpy.ndarray`
-        Points, shape (n, 2).
-    polygon : `numpy.ndarray`
-        Vertices of the polygon in order, shape (m, 2).
-
-    Returns
-    -------
-    inside : `numpy.ndarray`
-        Whether each point is inside, by counting edge crossings.
-    """
-    x, y = points[:, 0], points[:, 1]
-    inside = np.zeros(len(points), dtype=bool)
-    for (x1, y1), (x2, y2) in zip(polygon, np.roll(polygon, -1, axis=0)):
-        if y1 == y2:
-            continue
-        crosses = ((y1 > y) != (y2 > y)) & (x < (x2 - x1) * (y - y1) / (y2 - y1) + x1)
-        inside ^= crosses
-    return inside
 
 
 def in_camera_frame(local: np.ndarray, outline: tuple[tuple[float, float], ...]) -> np.ndarray:
@@ -587,7 +579,9 @@ def in_camera_frame(local: np.ndarray, outline: tuple[tuple[float, float], ...])
     seen : `numpy.ndarray`
         Whether each direction is inside the camera's frame.
     """
-    corners = horizontal_vectors(*np.array(outline).T)
+    altitude, azimuth = np.array(outline).T
+    # Longitude 90 - azimuth turns healpy's (x, y, z) into (east, north, up).
+    corners = hp.ang2vec(90 - azimuth, altitude, lonlat=True)
     middle = corners.mean(axis=0)
     middle /= np.linalg.norm(middle)
     across = np.cross([0, 0, 1], middle)
@@ -600,7 +594,8 @@ def in_camera_frame(local: np.ndarray, outline: tuple[tuple[float, float], ...])
 
     seen = np.zeros(len(local), dtype=bool)
     in_front = local @ middle > 0
-    seen[in_front] = inside_polygon(project(local[in_front]), project(corners))
+    x, y = project(local[in_front]).T
+    seen[in_front] = shapely.contains_xy(shapely.Polygon(project(corners)), x, y)
     return seen
 
 

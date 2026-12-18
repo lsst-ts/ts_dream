@@ -33,12 +33,19 @@ from astropy.time import Time
 
 from .schedule import CAMERAS, CLOUD_BLOCK
 
+# DREAM's HEALPix grid: at level 5, each of the 12 base tiles is split into
+# 32 x 32 tiles, for 12288 tiles about 1.8 deg across.
 LEVEL = 5
 NSIDE = 2**LEVEL
 NPIX = 12 * NSIDE**2
+# Fixed values for what the mock does not simulate. NFILES is the number of
+# camera files combined into a map; DREAM's map of 2026-06-12T10:49:48 has 14.
 NFILES = 20
+# The sigma factor DREAM uses for flags and cleaning; 2 in its 2026 maps.
 NSIGMA = 2
-NOBS = 100  # stars per HEALPix tile
+# Stars in each tile that has an extinction. DREAM's map of
+# 2026-06-12T10:49:48 has a median of 14 and a maximum of 71.
+NOBS = 100
 
 
 def make_cloud_map(
